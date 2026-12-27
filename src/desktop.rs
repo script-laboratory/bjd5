@@ -26,62 +26,67 @@ fn scaled(x: i32, y: i32) -> (i32, i32) {
     (px(x), px(y))
 }
 
-fn label(window: &Window, text: &str, x: i32, y: i32, width: i32) -> Result<Label> {
+// Always scale from the original grid so repeated size changes do not accumulate rounding errors.
+#[derive(Clone, Copy)]
+struct Layout(f64);
+
+impl Layout {
+    fn selected(index: usize) -> Self {
+        let size = TEXT_SIZES[index].1;
+        Self(f64::from(size) / f64::from(TEXT_SIZES[0].1))
+    }
+
+    fn units(self, value: i32) -> i32 {
+        (f64::from(px(value)) * self.0).round() as i32
+    }
+}
+
+// NWG controls expose the same sizing methods without a common layout trait.
+macro_rules! place {
+    ($layout:expr, $control:expr, $x:expr, $y:expr, $width:expr, $height:expr) => {{
+        let control = &$control;
+        control.set_position($layout.units($x), $layout.units($y));
+        control.set_size($layout.units($width) as u32, $layout.units($height) as u32);
+    }};
+}
+
+fn label(window: &Window, text: &str) -> Result<Label> {
     let mut control = Label::default();
     Label::builder()
         .parent(window)
         .text(text)
-        .position(scaled(x, y))
-        .size(scaled(width, 25))
         .build(&mut control)?;
     Ok(control)
 }
-fn button(window: &Window, text: &str, x: i32, y: i32, width: i32) -> Result<Button> {
+fn button(window: &Window, text: &str) -> Result<Button> {
     let mut control = Button::default();
     Button::builder()
         .parent(window)
         .text(text)
-        .position(scaled(x, y))
-        .size(scaled(width, 32))
         .build(&mut control)?;
     Ok(control)
 }
-fn input(window: &Window, x: i32, y: i32, width: i32) -> Result<TextInput> {
+fn input(window: &Window) -> Result<TextInput> {
     let mut control = TextInput::default();
-    TextInput::builder()
-        .parent(window)
-        .position(scaled(x, y))
-        .size(scaled(width, 27))
-        .build(&mut control)?;
+    TextInput::builder().parent(window).build(&mut control)?;
     Ok(control)
 }
-fn multiline(
-    window: &Window,
-    x: i32,
-    y: i32,
-    width: i32,
-    height: i32,
-    readonly: bool,
-) -> Result<TextBox> {
+fn multiline(window: &Window, readonly: bool) -> Result<TextBox> {
     use nwg::TextBoxFlags as Flags;
     let mut control = TextBox::default();
     TextBox::builder()
         .parent(window)
-        .position(scaled(x, y))
-        .size(scaled(width, height))
         .readonly(readonly)
         .flags(Flags::VISIBLE | Flags::VSCROLL | Flags::AUTOVSCROLL | Flags::TAB_STOP)
         .limit(1048576)
         .build(&mut control)?;
     Ok(control)
 }
-fn check(window: &Window, text: &str, x: i32, width: i32) -> Result<CheckBox> {
+fn check(window: &Window, text: &str) -> Result<CheckBox> {
     let mut control = CheckBox::default();
     CheckBox::builder()
         .parent(window)
         .text(text)
-        .position(scaled(x, 74))
-        .size(scaled(width, 26))
         .build(&mut control)?;
     Ok(control)
 }
@@ -118,46 +123,64 @@ struct Form {
 impl Form {
     fn build(window: &Window) -> Result<Self> {
         let mut rows = Vec::new();
-        for n in 0..4 {
-            let y = 149 + n * 39;
+        for _ in 0..4 {
             rows.push(Row {
-                caption: label(window, "", LEFT, y + 4, 155)?,
-                input: input(window, 492, y, 400)?,
-                browse: button(window, "参照…", 814, y - 2, 78)?,
+                caption: label(window, "")?,
+                input: input(window)?,
+                browse: button(window, "参照…")?,
             });
         }
         Ok(Self {
-            heading: label(window, "", LEFT, 27, 325)?,
-            enabled: check(window, "このサーバーを使用する", LEFT, 248)?,
-            writable: check(window, "", 585, 307)?,
-            ip: input(window, 492, 110, 236)?,
-            port: input(window, 800, 110, 92)?,
+            heading: label(window, "")?,
+            enabled: check(window, "このサーバーを使用する")?,
+            writable: check(window, "")?,
+            ip: input(window)?,
+            port: input(window)?,
             rows,
-            entry_label: label(window, "", LEFT, 306, WIDTH)?,
-            name: input(window, LEFT, 390, 214)?,
-            value: input(window, 556, 390, 232)?,
-            append: button(window, "行を追加", 796, 388, 96)?,
-            entries: multiline(window, LEFT, 332, WIDTH, 96, false)?,
-            allow: multiline(window, LEFT, 467, WIDTH, 79, false)?,
+            entry_label: label(window, "")?,
+            name: input(window)?,
+            value: input(window)?,
+            append: button(window, "行を追加")?,
+            entries: multiline(window, false)?,
+            allow: multiline(window, false)?,
             labels: vec![
-                label(window, "待受 IP アドレス", LEFT, 114, 150)?,
-                label(window, "ポート", 742, 114, 56)?,
+                label(window, "待受 IP アドレス")?,
+                label(window, "ポート")?,
                 label(
                     window,
                     "アクセス制御（ACL）　許可する IP または CIDR を 1 行ずつ入力",
-                    LEFT,
-                    440,
-                    WIDTH,
                 )?,
                 label(
                     window,
                     "空欄はこの PC のみ。指定時は一覧内の接続元のみ許可。",
-                    LEFT,
-                    552,
-                    WIDTH,
                 )?,
             ],
         })
+    }
+
+    fn layout_fields(&self, layout: Layout, draft: Option<&Draft>) {
+        for (index, row) in self.rows.iter().enumerate() {
+            let y = 149 + index as i32 * 39;
+            let browse = draft
+                .and_then(|d| d.fields.get(index))
+                .is_some_and(|((key, _), _)| matches!(*key, "root" | "certificate"));
+            place!(layout, row.caption, LEFT, y + 4, 155, 25);
+            place!(
+                layout,
+                row.input,
+                492,
+                y,
+                if browse { 312 } else { 400 },
+                27
+            );
+            place!(layout, row.browse, 814, y - 2, 78, 32);
+        }
+        let y = 154 + 39 * draft.map_or(0, |d| d.fields.len() as i32);
+        place!(layout, self.entry_label, LEFT, y, WIDTH, 25);
+        place!(layout, self.name, LEFT, y + 26, 214, 27);
+        place!(layout, self.value, 556, y + 26, 232, 27);
+        place!(layout, self.append, 796, y + 24, 96, 32);
+        place!(layout, self.entries, LEFT, y + 60, WIDTH, 368 - y);
     }
 
     fn show(&self, draft: Option<&Draft>) {
@@ -185,8 +208,6 @@ impl Form {
             if let Some(((key, caption), value)) = field {
                 let browse = matches!(*key, "root" | "certificate");
                 row.caption.set_text(caption);
-                row.input
-                    .set_size(px(if browse { 312 } else { 400 }) as u32, px(27) as u32);
                 row.input.set_text(value);
                 row.browse.set_visible(browse);
             }
@@ -200,9 +221,8 @@ impl Form {
         self.name.set_text("");
         self.value.set_text("");
         if let (Some(title), Some(d)) = (title, draft) {
-            let y = 154 + 39 * d.fields.len() as i32;
             self.entry_label.set_text(title);
-            self.entry_label.set_position(px(LEFT), px(y));
+
             let (name, value) = match d.kind {
                 "dns" | "dns_tcp" => ("ホスト名", "IP アドレス"),
                 "dhcp" => ("MAC アドレス", "割り当てる IPv4"),
@@ -210,11 +230,6 @@ impl Form {
             };
             self.name.set_placeholder_text(Some(name));
             self.value.set_placeholder_text(Some(value));
-            self.name.set_position(px(LEFT), px(y + 26));
-            self.value.set_position(px(556), px(y + 26));
-            self.append.set_position(px(796), px(y + 24));
-            self.entries.set_position(px(LEFT), px(y + 60));
-            self.entries.set_size(px(WIDTH) as u32, px(368 - y) as u32);
             self.entries.set_text_unix2dos(&d.entries);
         }
     }
@@ -313,44 +328,36 @@ impl Manager {
         let mut text_size = nwg::ComboBox::default();
         nwg::ComboBox::builder()
             .parent(window)
-            .position(scaled(808, 25))
-            .size(scaled(84, 130))
             .collection(TEXT_SIZES.iter().map(|size| size.0.to_owned()).collect())
             .selected_index(Some(0))
             .build(&mut text_size)?;
         let mut list = nwg::ListBox::default();
-        nwg::ListBox::builder()
-            .parent(window)
-            .position(scaled(20, 114))
-            .size(scaled(290, 222))
-            .build(&mut list)?;
+        nwg::ListBox::builder().parent(window).build(&mut list)?;
         let mut kinds = nwg::ComboBox::default();
         nwg::ComboBox::builder()
             .parent(window)
-            .position(scaled(20, 74))
-            .size(scaled(208, 300))
             .collection(TYPES.iter().map(|t| t.1.to_owned()).collect())
             .selected_index(Some(0))
             .build(&mut kinds)?;
         let form = Form::build(window)?;
-        let title = label(window, "BlackJumboDog", 20, 25, 286)?;
+        let title = label(window, "BlackJumboDog")?;
         let manager = Self {
             parent: window.handle,
             form,
             list,
             kinds,
-            add: button(window, "追加", 236, 70, 74)?,
-            remove: button(window, "選択したサーバーを削除", 20, 342, 290)?,
-            toggle: button(window, "開始", 208, 395, 102)?,
-            reload: button(window, "再読込", 20, 592, 110)?,
-            edit: button(window, "メモ帳で開く", 138, 592, 172)?,
-            validate: button(window, "設定を検査", 570, 592, 142)?,
-            apply: button(window, "保存して反映", 722, 592, 170)?,
-            status: label(window, "停止中", 20, 400, 186)?,
-            listeners: multiline(window, 20, 437, 290, 135, true)?,
+            add: button(window, "追加")?,
+            remove: button(window, "選択したサーバーを削除")?,
+            toggle: button(window, "開始")?,
+            reload: button(window, "再読込")?,
+            edit: button(window, "メモ帳で開く")?,
+            validate: button(window, "設定を検査")?,
+            apply: button(window, "保存して反映")?,
+            status: label(window, "停止中")?,
+            listeners: multiline(window, true)?,
             labels: vec![
-                label(window, "文字サイズ", 712, 28, 94)?,
-                label(window, "全サーバーに反映", LEFT, 598, 232)?,
+                label(window, "文字サイズ")?,
+                label(window, "全サーバーに反映")?,
             ],
             title,
             text_size,
@@ -361,11 +368,15 @@ impl Manager {
             source: String::new(),
             running: None,
         };
-        manager.apply_text_size();
+        manager.apply_text_size(window);
         Ok(manager)
     }
 
-    fn apply_text_size(&self) {
+    fn layout(&self) -> Layout {
+        Layout::selected(self.text_size.selection().unwrap_or_default())
+    }
+
+    fn apply_text_size(&self, window: &Window) {
         let (body, heading) = &self.fonts[self.text_size.selection().unwrap_or_default()];
         let body = Some(body);
         let form = &self.form;
@@ -404,6 +415,36 @@ impl Manager {
         form.entry_label.set_font(body);
         form.entries.set_font(body);
         form.allow.set_font(body);
+
+        let layout = self.layout();
+        window.set_size(layout.units(912) as u32, layout.units(644) as u32);
+        place!(layout, self.title, 20, 25, 286, 30);
+        place!(layout, self.labels[0], 712, 28, 94, 25);
+        place!(layout, self.text_size, 808, 25, 84, 130);
+        place!(layout, self.kinds, 20, 74, 208, 300);
+        place!(layout, self.add, 236, 70, 74, 32);
+        place!(layout, self.list, 20, 114, 290, 222);
+        place!(layout, self.remove, 20, 342, 290, 32);
+        place!(layout, self.status, 20, 400, 186, 25);
+        place!(layout, self.toggle, 208, 395, 102, 32);
+        place!(layout, self.listeners, 20, 437, 290, 135);
+        place!(layout, self.reload, 20, 592, 110, 32);
+        place!(layout, self.edit, 138, 592, 172, 32);
+        place!(layout, self.labels[1], LEFT, 598, 232, 25);
+        place!(layout, self.validate, 570, 592, 142, 32);
+        place!(layout, self.apply, 722, 592, 170, 32);
+
+        place!(layout, form.heading, LEFT, 27, 325, 30);
+        place!(layout, form.enabled, LEFT, 74, 248, 26);
+        place!(layout, form.writable, 585, 74, 307, 26);
+        place!(layout, form.labels[0], LEFT, 114, 150, 25);
+        place!(layout, form.ip, 492, 110, 236, 27);
+        place!(layout, form.labels[1], 742, 114, 56, 25);
+        place!(layout, form.port, 800, 110, 92, 27);
+        place!(layout, form.labels[2], LEFT, 440, WIDTH, 25);
+        place!(layout, form.allow, LEFT, 467, WIDTH, 79);
+        place!(layout, form.labels[3], LEFT, 552, WIDTH, 25);
+        form.layout_fields(layout, self.selected.map(|i| &self.drafts[i]));
     }
 
     fn confirm(&self, content: &str) -> bool {
@@ -439,7 +480,9 @@ impl Manager {
         );
         self.list.set_selection(self.selected);
         self.remove.set_enabled(self.selected.is_some());
-        self.form.show(self.selected.map(|i| &self.drafts[i]));
+        let draft = self.selected.map(|i| &self.drafts[i]);
+        self.form.layout_fields(self.layout(), draft);
+        self.form.show(draft);
     }
     fn status(&self) {
         if let Some((_, listeners)) = &self.running {
@@ -588,7 +631,8 @@ pub fn run() -> Result<()> {
     }
     app.status();
     let state = RefCell::new(app);
-    let handler = nwg::full_bind_event_handler(&window.handle, move |event, data, handle| {
+    let handle = window.handle;
+    let handler = nwg::full_bind_event_handler(&handle, move |event, data, handle| {
         let Ok(mut app) = state.try_borrow_mut() else {
             return;
         };
@@ -601,7 +645,7 @@ pub fn run() -> Result<()> {
                 }
             }
             nwg::Event::OnComboxBoxSelection if handle == app.text_size.handle => {
-                app.apply_text_size();
+                app.apply_text_size(&window);
             }
             nwg::Event::OnListBoxSelect if handle == app.list.handle => {
                 if let Some(i) = app.list.selection() {
@@ -645,9 +689,28 @@ fn form_keeps_unsaved_values_across_server_selection() -> Result<()> {
     app.form.name.set_text("new.test");
     app.form.value.set_text("::1");
     assert_eq!(app.text_size.selection(), Some(0));
+    let original = [
+        window.size(),
+        app.apply.size(),
+        app.form.name.size(),
+        app.form.allow.size(),
+    ];
     for index in [1, 2, 0] {
         app.text_size.set_selection(Some(index));
-        app.apply_text_size();
+        app.apply_text_size(&window);
+        let current = [
+            window.size(),
+            app.apply.size(),
+            app.form.name.size(),
+            app.form.allow.size(),
+        ];
+        for ((w, h), (ow, oh)) in current.into_iter().zip(original) {
+            if index == 0 {
+                assert_eq!((w, h), (ow, oh));
+            } else {
+                assert!(w < ow && h < oh);
+            }
+        }
         assert_eq!(app.form.name.text(), "new.test");
         assert_eq!(app.form.value.text(), "::1");
         assert_eq!(
@@ -656,11 +719,17 @@ fn form_keeps_unsaved_values_across_server_selection() -> Result<()> {
         );
         assert_eq!(app.title.font().unwrap().handle, app.fonts[index].1.handle);
     }
+    app.text_size.set_selection(Some(2));
+    app.apply_text_size(&window);
+    let small_entry = app.form.name.size();
     app.click(app.form.append.handle)?;
     app.capture();
     app.select(0);
     assert_eq!(app.form.port.text(), "8181");
     assert_eq!(app.form.rows[0].input.text(), "公開");
+    assert!(app.form.rows[0].input.size().0 < px(312) as u32);
+    app.select(1);
+    assert_eq!(app.form.name.size(), small_entry);
     let updated = settings::read(&settings::encode(&app.drafts)?)?;
     assert!(updated[1].entries.contains("new.test = ::1"));
     Ok(())

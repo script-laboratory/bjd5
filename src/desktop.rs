@@ -112,7 +112,7 @@ struct Form {
     value: TextInput,
     append: Button,
     allow: TextBox,
-    _labels: Vec<Label>,
+    labels: Vec<Label>,
 }
 
 impl Form {
@@ -139,7 +139,7 @@ impl Form {
             append: button(window, "行を追加", 796, 388, 96)?,
             entries: multiline(window, LEFT, 332, WIDTH, 96, false)?,
             allow: multiline(window, LEFT, 467, WIDTH, 79, false)?,
-            _labels: vec![
+            labels: vec![
                 label(window, "待受 IP アドレス", LEFT, 114, 150)?,
                 label(window, "ポート", 742, 114, 56)?,
                 label(
@@ -267,6 +267,18 @@ impl Form {
     }
 }
 
+const TEXT_SIZES: [(&str, i32, i32); 3] = [("大", 17, 23), ("中", 14, 20), ("小", 12, 18)];
+
+fn make_font(size: i32, weight: u32) -> Result<nwg::Font> {
+    let mut font = nwg::Font::default();
+    nwg::Font::builder()
+        .family("Yu Gothic UI")
+        .size(px(size).max(12) as u32)
+        .weight(weight)
+        .build(&mut font)?;
+    Ok(font)
+}
+
 struct Manager {
     parent: ControlHandle,
     form: Form,
@@ -281,8 +293,10 @@ struct Manager {
     edit: Button,
     status: Label,
     listeners: TextBox,
-    _labels: Vec<Label>,
-    _font: nwg::Font,
+    labels: Vec<Label>,
+    title: Label,
+    text_size: nwg::ComboBox<String>,
+    fonts: Vec<(nwg::Font, nwg::Font)>,
     drafts: Vec<Draft>,
     original: Vec<Draft>,
     selected: Option<usize>,
@@ -292,12 +306,18 @@ struct Manager {
 
 impl Manager {
     fn build(window: &Window) -> Result<Self> {
-        let mut font = nwg::Font::default();
-        nwg::Font::builder()
-            .family("Yu Gothic UI")
-            .size(px(23) as u32)
-            .weight(700)
-            .build(&mut font)?;
+        let mut fonts = Vec::new();
+        for (_, body, heading) in TEXT_SIZES {
+            fonts.push((make_font(body, 400)?, make_font(heading, 700)?));
+        }
+        let mut text_size = nwg::ComboBox::default();
+        nwg::ComboBox::builder()
+            .parent(window)
+            .position(scaled(808, 25))
+            .size(scaled(84, 130))
+            .collection(TEXT_SIZES.iter().map(|size| size.0.to_owned()).collect())
+            .selected_index(Some(0))
+            .build(&mut text_size)?;
         let mut list = nwg::ListBox::default();
         nwg::ListBox::builder()
             .parent(window)
@@ -314,9 +334,7 @@ impl Manager {
             .build(&mut kinds)?;
         let form = Form::build(window)?;
         let title = label(window, "BlackJumboDog", 20, 25, 286)?;
-        title.set_font(Some(&font));
-        form.heading.set_font(Some(&font));
-        Ok(Self {
+        let manager = Self {
             parent: window.handle,
             form,
             list,
@@ -330,14 +348,62 @@ impl Manager {
             apply: button(window, "保存して反映", 722, 592, 170)?,
             status: label(window, "停止中", 20, 400, 186)?,
             listeners: multiline(window, 20, 437, 290, 135, true)?,
-            _labels: vec![title, label(window, "全サーバーに反映", LEFT, 598, 232)?],
-            _font: font,
+            labels: vec![
+                label(window, "文字サイズ", 712, 28, 94)?,
+                label(window, "全サーバーに反映", LEFT, 598, 232)?,
+            ],
+            title,
+            text_size,
+            fonts,
             drafts: vec![],
             original: vec![],
             selected: None,
             source: String::new(),
             running: None,
-        })
+        };
+        manager.apply_text_size();
+        Ok(manager)
+    }
+
+    fn apply_text_size(&self) {
+        let (body, heading) = &self.fonts[self.text_size.selection().unwrap_or_default()];
+        let body = Some(body);
+        let form = &self.form;
+        self.title.set_font(Some(heading));
+        form.heading.set_font(Some(heading));
+        for label in self.labels.iter().chain(&form.labels) {
+            label.set_font(body);
+        }
+        self.status.set_font(body);
+        self.list.set_font(body);
+        self.kinds.set_font(body);
+        self.text_size.set_font(body);
+        self.listeners.set_font(body);
+        for button in [
+            &self.add,
+            &self.remove,
+            &self.toggle,
+            &self.reload,
+            &self.edit,
+            &self.validate,
+            &self.apply,
+            &form.append,
+        ] {
+            button.set_font(body);
+        }
+        form.enabled.set_font(body);
+        form.writable.set_font(body);
+        for input in [&form.ip, &form.port, &form.name, &form.value] {
+            input.set_font(body);
+        }
+        for row in &form.rows {
+            row.caption.set_font(body);
+            row.input.set_font(body);
+            row.browse.set_font(body);
+        }
+        form.entry_label.set_font(body);
+        form.entries.set_font(body);
+        form.allow.set_font(body);
     }
 
     fn confirm(&self, content: &str) -> bool {
@@ -501,12 +567,6 @@ impl Manager {
 
 pub fn run() -> Result<()> {
     nwg::init()?;
-    let mut font = nwg::Font::default();
-    nwg::Font::builder()
-        .family("Yu Gothic UI")
-        .size(px(17) as u32)
-        .build(&mut font)?;
-    nwg::Font::set_global_default(Some(font));
     let mut window = Window::default();
     Window::builder()
         .title("BlackJumboDog  |  サーバー管理")
@@ -539,6 +599,9 @@ pub fn run() -> Result<()> {
                 } else if let nwg::EventData::OnWindowClose(close) = data {
                     close.close(false);
                 }
+            }
+            nwg::Event::OnComboxBoxSelection if handle == app.text_size.handle => {
+                app.apply_text_size();
             }
             nwg::Event::OnListBoxSelect if handle == app.list.handle => {
                 if let Some(i) = app.list.selection() {
@@ -581,6 +644,18 @@ fn form_keeps_unsaved_values_across_server_selection() -> Result<()> {
     app.select(1);
     app.form.name.set_text("new.test");
     app.form.value.set_text("::1");
+    assert_eq!(app.text_size.selection(), Some(0));
+    for index in [1, 2, 0] {
+        app.text_size.set_selection(Some(index));
+        app.apply_text_size();
+        assert_eq!(app.form.name.text(), "new.test");
+        assert_eq!(app.form.value.text(), "::1");
+        assert_eq!(
+            app.form.name.font().unwrap().handle,
+            app.fonts[index].0.handle
+        );
+        assert_eq!(app.title.font().unwrap().handle, app.fonts[index].1.handle);
+    }
     app.click(app.form.append.handle)?;
     app.capture();
     app.select(0);

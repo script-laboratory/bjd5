@@ -4,6 +4,7 @@ mod dhcp;
 mod files;
 mod mail;
 mod service;
+mod settings;
 mod sip;
 mod web;
 
@@ -58,6 +59,8 @@ enum Kind {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Server {
+    #[serde(default = "default_enabled")]
+    enabled: bool,
     kind: Kind,
     listen: SocketAddr,
     #[serde(default)]
@@ -96,7 +99,18 @@ struct Control {
     accepted: AtomicU64,
 }
 
+fn default_enabled() -> bool {
+    true
+}
+
 impl Server {
+    fn udp(&self) -> bool {
+        matches!(
+            self.kind,
+            Kind::Dhcp | Kind::Sip | Kind::Tftp | Kind::UdpTunnel | Kind::Dns
+        )
+    }
+
     fn allowed(&self, ip: IpAddr) -> bool {
         let ip = ip.to_canonical();
         if self.allow.is_empty() {
@@ -108,10 +122,13 @@ impl Server {
     fn prepare(&mut self) -> Result<()> {
         use Kind::*;
         if self.kind == Dhcp {
-            ensure!(self.listen.is_ipv4(), "IPv4 required");
+            ensure!(
+                self.listen.is_ipv4(),
+                "DHCP の待受 IP は IPv4 を指定してください"
+            );
             self.network
                 .as_ref()
-                .context("network required")?
+                .context("DHCP のネットワークを設定してください")?
                 .validate()?;
         }
         if let Some(path) = &self.certificate {
@@ -123,61 +140,75 @@ impl Server {
             let password = env::var(
                 self.password_env
                     .as_ref()
-                    .context("password_env required")?,
-            )?;
-            let identity = Identity::from_pkcs12(&fs::read(path)?, &password)?;
+                    .context("証明書のパスワードを格納した環境変数名を指定してください")?,
+            )
+            .context("証明書のパスワード環境変数が見つかりません")?;
+            let identity =
+                Identity::from_pkcs12(&fs::read(path).context("証明書を開けません")?, &password)
+                    .context("PFX とパスワードを確認してください")?;
             self.tls = Some(TlsAcceptor::new(identity)?.into());
         }
         ensure!(self.listen.port() != 0, "port must be nonzero");
         if matches!(self.kind, Web | Tftp | Ftp | Smtp | Pop3 | WebApi) {
-            ensure!(!self.root.as_os_str().is_empty(), "root required");
-            self.root = fs::canonicalize(&self.root).context("root")?;
-            ensure!(self.root.is_dir(), "root must be a directory");
+            ensure!(
+                !self.root.as_os_str().is_empty(),
+                "フォルダーを指定してください"
+            );
+            self.root = fs::canonicalize(&self.root).context("指定したフォルダーを開けません")?;
+            ensure!(self.root.is_dir(), "フォルダーを選択してください");
         }
         if matches!(
             self.kind,
             TcpTunnel | UdpTunnel | ProxySmtp | ProxyPop3 | ProxyTelnet | ProxyFtp | ProxyHttp
         ) {
-            ensure!(!self.target.is_empty(), "target required");
+            ensure!(!self.target.is_empty(), "転送先を指定してください");
         }
         if !self.target.is_empty() {
-            let (host, port) = self.target.rsplit_once(':').context("expected host:port")?;
+            let (host, port) = self
+                .target
+                .rsplit_once(':')
+                .context("転送先は ホスト名:ポート の形式で入力してください")?;
             ensure!(
-                !host.is_empty() && port.parse::<u16>()? != 0,
-                "invalid target"
+                !host.is_empty() && port.parse::<u16>().is_ok_and(|p| p != 0),
+                "転送先のホスト名とポートを確認してください"
             );
         }
         if matches!(self.kind, Dns | DnsTcp) {
             let mut names = HashMap::new();
             for (name, addr) in self.records.drain() {
                 let name = name.trim_end_matches('.').to_ascii_lowercase();
-                ensure!(names.insert(name, addr).is_none(), "duplicate name");
+                ensure!(
+                    names.insert(name, addr).is_none(),
+                    "DNS のホスト名が重複しています"
+                );
             }
             self.records = names;
         }
         if matches!(self.kind, Ftp | Pop3 | Smtp | WebApi | Remote)
             || (self.kind == Web && !self.users.is_empty())
         {
-            ensure!(!self.users.is_empty(), "users required");
+            ensure!(!self.users.is_empty(), "ユーザーを追加してください");
             for (user, var) in &mut self.users {
                 ensure!(
                     files::component(user) && user.is_ascii() && user == &user.to_ascii_lowercase(),
-                    "invalid user"
+                    "ユーザー名には小文字の半角英数字などを使用してください"
                 );
                 if self.kind != Smtp {
-                    *var = env::var(&*var).context("missing password environment variable")?;
-                    ensure!(!var.is_empty(), "empty password");
+                    *var = env::var(&*var).with_context(|| {
+                        format!("ユーザー {user} のパスワード環境変数が見つかりません")
+                    })?;
+                    ensure!(!var.is_empty(), "ユーザー {user} のパスワードが空です");
                 }
             }
         }
         if self.kind == Remote && !self.listen.ip().is_loopback() {
             ensure!(
                 self.tls.is_some(),
-                "remote management requires HTTPS outside loopback"
+                "リモート管理の外部待受には HTTPS 証明書が必要です"
             );
         }
         if self.kind == Smtp {
-            ensure!(!self.domain.is_empty(), "domain required");
+            ensure!(!self.domain.is_empty(), "メールドメインを指定してください");
         }
         Ok(())
     }
@@ -296,11 +327,21 @@ async fn listen(socket: Socket, server: Arc<Server>) {
 }
 
 fn config() -> Result<Config> {
-    let mut cfg: Config =
-        toml::from_str(fs::read_to_string("bjd.toml")?.trim_start_matches('\u{feff}'))?;
-    ensure!(!cfg.server.is_empty(), "no servers");
+    prepared(&fs::read_to_string("bjd.toml")?)
+}
+
+fn prepared(source: &str) -> Result<Config> {
+    let mut cfg: Config = toml::from_str(source.trim_start_matches('\u{feff}'))?;
+    ensure!(!cfg.server.is_empty(), "サーバーを追加してください");
+    cfg.server.retain(|server| server.enabled);
+    let mut addresses = std::collections::HashSet::new();
     let mut services = vec![];
     for s in &mut cfg.server {
+        ensure!(
+            addresses.insert((s.udp(), s.listen)),
+            "待受先が重複しています: {}",
+            s.listen
+        );
         s.prepare()
             .with_context(|| format!("{:?} {}", s.kind, s.listen))?;
         if s.kind != Kind::Remote {
@@ -319,17 +360,24 @@ fn config() -> Result<Config> {
 }
 
 fn start() -> Result<(Runtime, String)> {
-    let cfg = config()?;
+    launch(config()?)
+}
+
+fn launch(cfg: Config) -> Result<(Runtime, String)> {
     let runtime = Runtime::new()?;
     let mut listeners = Vec::new();
     let mut status = String::new();
     for s in cfg.server {
-        let socket = match s.kind {
-            Kind::Dhcp | Kind::Sip | Kind::Tftp | Kind::UdpTunnel | Kind::Dns => {
-                Socket::Udp(Arc::new(runtime.block_on(UdpSocket::bind(s.listen))?))
-            }
-            _ => Socket::Tcp(runtime.block_on(TcpListener::bind(s.listen))?),
-        };
+        let socket = if s.udp() {
+            runtime
+                .block_on(UdpSocket::bind(s.listen))
+                .map(|socket| Socket::Udp(Arc::new(socket)))
+        } else {
+            runtime
+                .block_on(TcpListener::bind(s.listen))
+                .map(Socket::Tcp)
+        }
+        .with_context(|| format!("{:?} {} で待受を開始できません", s.kind, s.listen))?;
         status.push_str(&format!("{:?}   {}\r\n", s.kind, s.listen));
         listeners.push((socket, Arc::new(s)));
     }

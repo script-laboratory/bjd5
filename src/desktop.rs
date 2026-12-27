@@ -1,71 +1,576 @@
 use super::*;
+use crate::settings::{Draft, Running, TYPES};
 use native_windows_gui as nwg;
-use std::{cell::RefCell, process::Command};
+use nwg::{Button, CheckBox, CheckBoxState, ControlHandle, Label, TextBox, TextInput, Window};
+use std::{cell::RefCell, path::Path, process::Command};
+
+const FILE: &str = "./bjd.toml";
+const LEFT: i32 = 334;
+const WIDTH: i32 = 558;
+
+fn label(window: &Window, text: &str, x: i32, y: i32, width: i32) -> Result<Label> {
+    let mut control = Label::default();
+    Label::builder()
+        .parent(window)
+        .text(text)
+        .position((x, y))
+        .size((width, 25))
+        .build(&mut control)?;
+    Ok(control)
+}
+fn button(window: &Window, text: &str, x: i32, y: i32, width: i32) -> Result<Button> {
+    let mut control = Button::default();
+    Button::builder()
+        .parent(window)
+        .text(text)
+        .position((x, y))
+        .size((width, 32))
+        .build(&mut control)?;
+    Ok(control)
+}
+fn input(window: &Window, x: i32, y: i32, width: i32) -> Result<TextInput> {
+    let mut control = TextInput::default();
+    TextInput::builder()
+        .parent(window)
+        .position((x, y))
+        .size((width, 27))
+        .build(&mut control)?;
+    Ok(control)
+}
+fn multiline(
+    window: &Window,
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+    readonly: bool,
+) -> Result<TextBox> {
+    use nwg::TextBoxFlags as Flags;
+    let mut control = TextBox::default();
+    TextBox::builder()
+        .parent(window)
+        .position((x, y))
+        .size((width, height))
+        .readonly(readonly)
+        .flags(Flags::VISIBLE | Flags::VSCROLL | Flags::AUTOVSCROLL | Flags::TAB_STOP)
+        .limit(1048576)
+        .build(&mut control)?;
+    Ok(control)
+}
+fn check(window: &Window, text: &str, x: i32, width: i32) -> Result<CheckBox> {
+    let mut control = CheckBox::default();
+    CheckBox::builder()
+        .parent(window)
+        .text(text)
+        .position((x, 74))
+        .size((width, 26))
+        .build(&mut control)?;
+    Ok(control)
+}
+fn checked(value: bool) -> CheckBoxState {
+    if value {
+        CheckBoxState::Checked
+    } else {
+        CheckBoxState::Unchecked
+    }
+}
+
+struct Row {
+    caption: Label,
+    input: TextInput,
+    browse: Button,
+}
+
+struct Form {
+    heading: Label,
+    enabled: CheckBox,
+    writable: CheckBox,
+    ip: TextInput,
+    port: TextInput,
+    rows: Vec<Row>,
+    entry_label: Label,
+    entries: TextBox,
+    name: TextInput,
+    value: TextInput,
+    append: Button,
+    allow: TextBox,
+    _labels: Vec<Label>,
+}
+
+impl Form {
+    fn build(window: &Window) -> Result<Self> {
+        let mut rows = Vec::new();
+        for n in 0..4 {
+            let y = 149 + n * 39;
+            rows.push(Row {
+                caption: label(window, "", LEFT, y + 4, 155)?,
+                input: input(window, 492, y, 400)?,
+                browse: button(window, "参照…", 814, y - 2, 78)?,
+            });
+        }
+        Ok(Self {
+            heading: label(window, "", LEFT, 27, 325)?,
+            enabled: check(window, "このサーバーを使用する", LEFT, 248)?,
+            writable: check(window, "", 585, 307)?,
+            ip: input(window, 492, 110, 236)?,
+            port: input(window, 800, 110, 92)?,
+            rows,
+            entry_label: label(window, "", LEFT, 306, WIDTH)?,
+            name: input(window, LEFT, 390, 214)?,
+            value: input(window, 556, 390, 232)?,
+            append: button(window, "行を追加", 796, 388, 96)?,
+            entries: multiline(window, LEFT, 332, WIDTH, 96, false)?,
+            allow: multiline(window, LEFT, 467, WIDTH, 79, false)?,
+            _labels: vec![
+                label(window, "待受 IP アドレス", LEFT, 114, 150)?,
+                label(window, "ポート", 742, 114, 56)?,
+                label(
+                    window,
+                    "アクセス制御（ACL）　許可する IP または CIDR を 1 行ずつ入力",
+                    LEFT,
+                    440,
+                    WIDTH,
+                )?,
+                label(
+                    window,
+                    "空欄ならこの PC のみ許可。指定すると一覧内の接続元だけを許可します。",
+                    LEFT,
+                    552,
+                    WIDTH,
+                )?,
+            ],
+        })
+    }
+
+    fn show(&self, draft: Option<&Draft>) {
+        self.enabled.set_enabled(draft.is_some());
+        self.ip.set_enabled(draft.is_some());
+        self.port.set_enabled(draft.is_some());
+        self.allow.set_enabled(draft.is_some());
+        self.heading
+            .set_text(draft.map_or("サーバーを追加してください", |d| d.title));
+        self.ip.set_text(draft.map_or("", |d| &d.ip));
+        self.port.set_text(draft.map_or("", |d| &d.port));
+        self.enabled
+            .set_check_state(checked(draft.is_some_and(|d| d.enabled)));
+        self.allow.set_text_unix2dos(draft.map_or("", |d| &d.allow));
+        let writable = draft.and_then(Draft::write_label);
+        self.writable.set_visible(writable.is_some());
+        self.writable.set_text(writable.unwrap_or_default());
+        self.writable
+            .set_check_state(checked(draft.is_some_and(|d| d.writable)));
+        for (index, row) in self.rows.iter().enumerate() {
+            let field = draft.and_then(|d| d.fields.get(index));
+            row.caption.set_visible(field.is_some());
+            row.input.set_visible(field.is_some());
+            row.browse.set_visible(false);
+            if let Some(((key, caption), value)) = field {
+                let browse = matches!(*key, "root" | "certificate");
+                row.caption.set_text(caption);
+                row.input.set_size(if browse { 312 } else { 400 }, 27);
+                row.input.set_text(value);
+                row.browse.set_visible(browse);
+            }
+        }
+        let title = draft.and_then(Draft::entry_label);
+        self.entry_label.set_visible(title.is_some());
+        self.entries.set_visible(title.is_some());
+        self.name.set_visible(title.is_some());
+        self.value.set_visible(title.is_some());
+        self.append.set_visible(title.is_some());
+        self.name.set_text("");
+        self.value.set_text("");
+        if let (Some(title), Some(d)) = (title, draft) {
+            let y = 154 + 39 * d.fields.len() as i32;
+            self.entry_label.set_text(title);
+            self.entry_label.set_position(LEFT, y);
+            let (name, value) = match d.kind {
+                "dns" | "dns_tcp" => ("ホスト名", "IP アドレス"),
+                "dhcp" => ("MAC アドレス", "割り当てる IPv4"),
+                _ => ("ユーザー名", "環境変数名"),
+            };
+            self.name.set_placeholder_text(Some(name));
+            self.value.set_placeholder_text(Some(value));
+            self.name.set_position(LEFT, y + 26);
+            self.value.set_position(556, y + 26);
+            self.append.set_position(796, y + 24);
+            self.entries.set_position(LEFT, y + 60);
+            self.entries.set_size(WIDTH as u32, (368 - y) as u32);
+            self.entries.set_text_unix2dos(&d.entries);
+        }
+    }
+
+    fn capture(&self, d: &mut Draft) {
+        d.enabled = self.enabled.check_state() == CheckBoxState::Checked;
+        d.ip = self.ip.text();
+        d.port = self.port.text();
+        d.allow = self.allow.text().replace("\r\n", "\n");
+        for (row, (_, text)) in self.rows.iter().zip(&mut d.fields) {
+            *text = row.input.text();
+        }
+        if d.entry_label().is_some() {
+            d.entries = self.entries.text().replace("\r\n", "\n");
+            let name = self.name.text();
+            let value = self.value.text();
+            if !name.trim().is_empty() || !value.trim().is_empty() {
+                if !d.entries.is_empty() && !d.entries.ends_with('\n') {
+                    d.entries.push('\n');
+                }
+                d.entries
+                    .push_str(&format!("{} = {}", name.trim(), value.trim()));
+            }
+        }
+        if d.write_label().is_some() {
+            d.writable = self.writable.check_state() == CheckBoxState::Checked;
+        }
+    }
+
+    fn browse(&self, parent: ControlHandle, handle: ControlHandle, draft: &Draft) -> Result<()> {
+        for (row, ((key, caption), _)) in self.rows.iter().zip(&draft.fields) {
+            if row.browse.handle == handle {
+                let mut dialog = nwg::FileDialog::default();
+                let action = if *key == "root" {
+                    nwg::FileDialogAction::OpenDirectory
+                } else {
+                    nwg::FileDialogAction::Open
+                };
+                nwg::FileDialog::builder()
+                    .title(*caption)
+                    .action(action)
+                    .build(&mut dialog)?;
+                if dialog.run(Some(parent)) {
+                    row.input
+                        .set_text(&dialog.get_selected_item()?.to_string_lossy());
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+struct Manager {
+    parent: ControlHandle,
+    form: Form,
+    list: nwg::ListBox<String>,
+    kinds: nwg::ComboBox<String>,
+    add: Button,
+    remove: Button,
+    toggle: Button,
+    reload: Button,
+    validate: Button,
+    apply: Button,
+    edit: Button,
+    status: Label,
+    listeners: TextBox,
+    _labels: Vec<Label>,
+    _font: nwg::Font,
+    drafts: Vec<Draft>,
+    original: Vec<Draft>,
+    selected: Option<usize>,
+    source: String,
+    running: Option<Running>,
+}
+
+impl Manager {
+    fn build(window: &Window) -> Result<Self> {
+        let mut font = nwg::Font::default();
+        nwg::Font::builder()
+            .family("Yu Gothic UI")
+            .size(15)
+            .weight(700)
+            .build(&mut font)?;
+        let mut list = nwg::ListBox::default();
+        nwg::ListBox::builder()
+            .parent(window)
+            .position((20, 114))
+            .size((290, 222))
+            .build(&mut list)?;
+        let mut kinds = nwg::ComboBox::default();
+        nwg::ComboBox::builder()
+            .parent(window)
+            .position((20, 74))
+            .size((208, 300))
+            .collection(TYPES.iter().map(|t| t.1.to_owned()).collect())
+            .selected_index(Some(0))
+            .build(&mut kinds)?;
+        let form = Form::build(window)?;
+        let title = label(window, "BlackJumboDog", 20, 25, 286)?;
+        title.set_font(Some(&font));
+        form.heading.set_font(Some(&font));
+        Ok(Self {
+            parent: window.handle,
+            form,
+            list,
+            kinds,
+            add: button(window, "追加", 236, 70, 74)?,
+            remove: button(window, "選択したサーバーを削除", 20, 342, 290)?,
+            toggle: button(window, "開始", 208, 395, 102)?,
+            reload: button(window, "再読込", 20, 592, 110)?,
+            edit: button(window, "メモ帳で開く", 138, 592, 172)?,
+            validate: button(window, "設定を検査", 570, 592, 142)?,
+            apply: button(window, "保存して反映", 722, 592, 170)?,
+            status: label(window, "停止中", 20, 400, 186)?,
+            listeners: multiline(window, 20, 437, 290, 135, true)?,
+            _labels: vec![
+                title,
+                label(window, "変更は全サーバーに反映されます", LEFT, 598, 232)?,
+            ],
+            _font: font,
+            drafts: vec![],
+            original: vec![],
+            selected: None,
+            source: String::new(),
+            running: None,
+        })
+    }
+
+    fn confirm(&self, content: &str) -> bool {
+        nwg::modal_message(
+            self.parent,
+            &nwg::MessageParams {
+                title: "BlackJumboDog",
+                content,
+                buttons: nwg::MessageButtons::YesNo,
+                icons: nwg::MessageIcons::Question,
+            },
+        ) == nwg::MessageChoice::Yes
+    }
+    fn capture(&mut self) {
+        if let Some(i) = self.selected {
+            self.form.capture(&mut self.drafts[i]);
+        }
+    }
+    fn discard(&mut self) -> bool {
+        self.capture();
+        self.drafts == self.original || self.confirm("保存していない設定を破棄しますか？")
+    }
+    fn select(&mut self, index: usize) {
+        self.selected = self.drafts.len().checked_sub(1).map(|last| index.min(last));
+        self.list.set_collection(
+            self.drafts
+                .iter()
+                .map(|d| {
+                    let prefix = if d.enabled { "" } else { "[無効] " };
+                    format!("{prefix}{}   {}:{}", d.title, d.ip, d.port)
+                })
+                .collect(),
+        );
+        self.list.set_selection(self.selected);
+        self.remove.set_enabled(self.selected.is_some());
+        self.form.show(self.selected.map(|i| &self.drafts[i]));
+    }
+    fn status(&self) {
+        if let Some((_, listeners)) = &self.running {
+            self.toggle.set_text("停止");
+            self.status.set_text(if listeners.is_empty() {
+                "有効な設定なし"
+            } else {
+                "稼働中"
+            });
+            self.listeners.set_text(listeners);
+        } else {
+            self.status.set_text("停止中");
+            self.toggle.set_text("開始");
+            self.listeners.set_text("");
+        }
+    }
+    fn load(&mut self) -> Result<()> {
+        let source = match fs::read_to_string(FILE) {
+            Ok(source) => source,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                self.source.clear();
+                self.drafts.clear();
+                self.original.clear();
+                self.select(0);
+                return Ok(());
+            }
+            Err(e) => return Err(e).context("bjd.toml を読み込めません"),
+        };
+        let drafts = settings::read(&source)?;
+        self.source = source;
+        self.original = drafts.clone();
+        self.drafts = drafts;
+        self.select(self.selected.unwrap_or_default());
+        Ok(())
+    }
+    fn start(&mut self) -> Result<()> {
+        ensure!(
+            fs::read_to_string(FILE)? == self.source,
+            "外部で設定が変わりました。再読込してください。"
+        );
+        self.running = Some(launch(prepared(&self.source)?)?);
+        Ok(())
+    }
+    fn click(&mut self, handle: ControlHandle) -> Result<()> {
+        self.capture();
+        if handle == self.form.append.handle {
+            if let Some(i) = self.selected {
+                ensure!(
+                    !self.form.name.text().trim().is_empty(),
+                    "左の欄に名前を入力してください"
+                );
+                self.form.show(Some(&self.drafts[i]));
+                self.form.name.set_focus();
+            }
+        } else if handle == self.add.handle {
+            let kind = self
+                .kinds
+                .selection()
+                .context("サーバーの種類を選択してください")?;
+            self.drafts.push(Draft::new(kind));
+            self.select(self.drafts.len() - 1);
+        } else if handle == self.remove.handle {
+            if let Some(i) = self.selected
+                && self.confirm("一覧からこのサーバーを削除しますか？")
+            {
+                self.drafts.remove(i);
+                self.select(i);
+            }
+        } else if handle == self.toggle.handle {
+            if self.running.take().is_none() {
+                ensure!(
+                    self.original == self.drafts,
+                    "編集した設定を保存してから開始してください。"
+                );
+                self.start()?;
+            }
+        } else if handle == self.reload.handle {
+            ensure!(
+                self.running.is_none(),
+                "再読込の前にサーバーを停止してください。"
+            );
+            if self.discard() {
+                self.load()?;
+            }
+        } else if handle == self.edit.handle {
+            Command::new("notepad.exe").arg(FILE).spawn()?;
+        } else if handle == self.validate.handle {
+            prepared(&settings::encode(&self.drafts)?)?;
+            nwg::modal_info_message(
+                self.parent,
+                "設定を検査",
+                "設定は有効です。ポートの空きは開始時に確認します。",
+            );
+        } else if handle == self.apply.handle {
+            let source = settings::encode(&self.drafts)?;
+            let drafts = settings::read(&source)?;
+            if self.running.is_some()
+                && !self.confirm(
+                    "全サーバーを再起動して反映します。処理中の接続は終了します。続けますか？",
+                )
+            {
+                return Ok(());
+            }
+            settings::apply(Path::new(FILE), &self.source, &source, &mut self.running)?;
+            self.source = source;
+            self.original = drafts.clone();
+            self.drafts = drafts;
+            self.select(self.selected.unwrap_or_default());
+            self.status();
+            nwg::modal_info_message(
+                self.parent,
+                "BlackJumboDog",
+                if self.running.is_some() {
+                    "設定を保存して反映しました。"
+                } else {
+                    "設定を保存しました。「開始」で起動できます。"
+                },
+            );
+        } else if let Some(i) = self.selected {
+            self.form.browse(self.parent, handle, &self.drafts[i])?;
+        }
+        Ok(())
+    }
+}
 
 pub fn run() -> Result<()> {
     nwg::init()?;
-    nwg::Font::set_global_family("Yu Gothic UI")?;
-    let mut window = nwg::Window::default();
-    let mut status = nwg::TextBox::default();
-    let mut toggle = nwg::Button::default();
-    let mut edit = nwg::Button::default();
-    nwg::Window::builder()
-        .title("BlackJumboDog")
-        .size((530, 370))
+    let mut font = nwg::Font::default();
+    nwg::Font::builder()
+        .family("Yu Gothic UI")
+        .size(10)
+        .build(&mut font)?;
+    nwg::Font::set_global_default(Some(font));
+    let mut window = Window::default();
+    Window::builder()
+        .title("BlackJumboDog  |  サーバー管理")
+        .size((912, 644))
         .center(true)
-        .flags(
-            nwg::WindowFlags::WINDOW | nwg::WindowFlags::VISIBLE | nwg::WindowFlags::MINIMIZE_BOX,
-        )
+        .flags(nwg::WindowFlags::WINDOW | nwg::WindowFlags::MINIMIZE_BOX)
         .build(&mut window)?;
-    nwg::TextBox::builder()
-        .parent(&window)
-        .position((16, 16))
-        .size((498, 282))
-        .readonly(true)
-        .build(&mut status)?;
-    nwg::Button::builder()
-        .parent(&window)
-        .position((16, 314))
-        .size((240, 40))
-        .text("開始")
-        .build(&mut toggle)?;
-    nwg::Button::builder()
-        .parent(&window)
-        .position((274, 314))
-        .size((240, 40))
-        .text("設定をメモ帳で開く")
-        .build(&mut edit)?;
-    let running = RefCell::new(None);
-    let button = toggle.handle;
-    let switch = move || {
-        let mut active = running.borrow_mut();
-        if active.take().is_some() {
-            status.set_text("停止中");
-            toggle.set_text("開始");
+    let mut app = Manager::build(&window)?;
+    app.select(0);
+    window.set_visible(true);
+    if let Err(error) = app.load().and_then(|_| {
+        if app.source.is_empty() {
+            Ok(())
         } else {
-            match start() {
-                Ok((runtime, list)) => {
-                    *active = Some(runtime);
-                    status.set_text(&format!("稼働中\r\n\r\n{list}"));
-                    toggle.set_text("停止");
-                }
-                Err(e) => status.set_text_unix2dos(&format!("起動できませんでした\n{e:#}")),
-            }
+            app.start()
         }
-    };
-    switch();
-    let handler =
-        nwg::full_bind_event_handler(&window.handle, move |event, _, handle| match event {
-            nwg::Event::OnWindowClose => nwg::stop_thread_dispatch(),
-            nwg::Event::OnButtonClick if handle == button => switch(),
-            nwg::Event::OnButtonClick if handle == edit.handle => {
-                if let Err(e) = Command::new("notepad.exe").arg("bjd.toml").spawn() {
-                    nwg::simple_message("BlackJumboDog", &e.to_string());
+    }) {
+        nwg::modal_error_message(&window, "起動できませんでした", &format!("{error:#}"));
+    }
+    app.status();
+    let state = RefCell::new(app);
+    let handler = nwg::full_bind_event_handler(&window.handle, move |event, data, handle| {
+        let Ok(mut app) = state.try_borrow_mut() else {
+            return;
+        };
+        match event {
+            nwg::Event::OnWindowClose => {
+                if app.discard() {
+                    nwg::stop_thread_dispatch();
+                } else if let nwg::EventData::OnWindowClose(close) = data {
+                    close.close(false);
                 }
             }
-            _ => {}
-        });
+            nwg::Event::OnListBoxSelect if handle == app.list.handle => {
+                if let Some(i) = app.list.selection() {
+                    app.capture();
+                    app.select(i);
+                }
+            }
+            nwg::Event::OnButtonClick => {
+                let result = app.click(handle);
+                app.status();
+                if let Err(e) = result {
+                    nwg::modal_error_message(
+                        app.parent,
+                        "設定を確認してください",
+                        &format!("{e:#}"),
+                    );
+                }
+            }
+            _ => (),
+        }
+    });
     nwg::dispatch_thread_events();
     nwg::unbind_event_handler(&handler);
+    Ok(())
+}
+
+#[test]
+fn form_keeps_unsaved_values_across_server_selection() -> Result<()> {
+    nwg::init()?;
+    let mut window = Window::default();
+    Window::builder()
+        .flags(nwg::WindowFlags::WINDOW)
+        .build(&mut window)?;
+    let mut app = Manager::build(&window)?;
+    app.drafts = settings::read(include_str!("../bjd.toml"))?;
+    app.select(0);
+    app.form.port.set_text("8181");
+    app.form.rows[0].input.set_text("公開");
+    app.capture();
+    app.select(1);
+    app.form.name.set_text("new.test");
+    app.form.value.set_text("::1");
+    app.click(app.form.append.handle)?;
+    app.capture();
+    app.select(0);
+    assert_eq!(app.form.port.text(), "8181");
+    assert_eq!(app.form.rows[0].input.text(), "公開");
+    let updated = settings::read(&settings::encode(&app.drafts)?)?;
+    assert!(updated[1].entries.contains("new.test = ::1"));
     Ok(())
 }

@@ -8,9 +8,7 @@ license = "Apache-2.0"
 anyhow = "1"
 axum = "0.8"
 base64 = "0.22"
-# Provide the critical section implementation used by hickory's once_cell.
-critical-section = { version = "1.2", features = ["std"] }
-hickory-proto = "0.25"
+hickory-proto = "0.26.4"
 hyper = { version = "1", features = ["server", "client", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio", "service"] }
 ipnet = { version = "2", features = ["serde"] }

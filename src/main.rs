@@ -155,7 +155,9 @@ impl Server {
             }
             self.records = names;
         }
-        if matches!(self.kind, Ftp | Pop3 | Smtp | WebApi | Remote) {
+        if matches!(self.kind, Ftp | Pop3 | Smtp | WebApi | Remote)
+            || (self.kind == Web && !self.users.is_empty())
+        {
             ensure!(!self.users.is_empty(), "users required");
             for (user, var) in &mut self.users {
                 ensure!(
@@ -182,11 +184,12 @@ impl Server {
 }
 
 type Client = BufReader<TcpStream>;
-async fn line(reader: &mut Client) -> Result<Vec<u8>> {
+const LINE_LIMIT: u64 = 8193;
+async fn line(reader: &mut Client, limit: u64) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
     timeout(
         Duration::from_secs(60),
-        reader.take(8193).read_until(b'\n', &mut bytes),
+        reader.take(limit).read_until(b'\n', &mut bytes),
     )
     .await??;
     ensure!(bytes.pop() == Some(b'\n'), "incomplete or oversized line");
@@ -195,8 +198,8 @@ async fn line(reader: &mut Client) -> Result<Vec<u8>> {
     }
     Ok(bytes)
 }
-async fn command(reader: &mut Client) -> Result<(String, String)> {
-    let text = String::from_utf8(line(reader).await?)?;
+async fn command(reader: &mut Client, limit: u64) -> Result<(String, String)> {
+    let text = String::from_utf8(line(reader, limit).await?)?;
     let (verb, arg) = text.split_once(' ').unwrap_or((&text, ""));
     Ok((verb.to_ascii_uppercase(), arg.to_owned()))
 }
@@ -222,7 +225,7 @@ async fn session(mut stream: TcpStream, s: Arc<Server>) -> Result<()> {
         Pop3 => mail::pop(BufReader::new(stream), &s).await?,
         Sample => {
             let mut client = BufReader::new(stream);
-            let bytes = line(&mut client).await?;
+            let bytes = line(&mut client, LINE_LIMIT).await?;
             client.write_all(&bytes).await?;
             client.write_all(b"\r\n").await?;
         }

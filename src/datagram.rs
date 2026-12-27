@@ -29,43 +29,36 @@ async fn exchange(target: &str, packet: &[u8]) -> Result<Vec<u8>> {
 pub async fn dns(packet: &[u8], s: &Server) -> Result<Vec<u8>> {
     let request = Message::from_vec(packet)?;
     ensure!(
-        request.message_type() == MessageType::Query && request.queries().len() == 1,
+        request.metadata.message_type == MessageType::Query && request.queries.len() == 1,
         "invalid query"
     );
-    let q = &request.queries()[0];
-    let name = q
-        .name()
-        .to_ascii()
-        .trim_end_matches('.')
-        .to_ascii_lowercase();
-    let mut answer = Message::new();
-    answer
-        .set_id(request.id())
-        .set_message_type(MessageType::Response)
-        .set_authoritative(true)
-        .add_query(q.clone())
-        .set_recursion_desired(request.recursion_desired())
-        .set_recursion_available(!s.target.is_empty());
+    let q = &request.queries[0];
+    let name = q.name.to_ascii().trim_end_matches('.').to_ascii_lowercase();
+    let mut answer = Message::response(request.metadata.id, request.metadata.op_code);
+    answer.metadata.authoritative = true;
+    answer.metadata.recursion_desired = request.metadata.recursion_desired;
+    answer.metadata.recursion_available = !s.target.is_empty();
+    answer.add_query(q.clone());
     if let Some(ip) = s.records.get(&name) {
         let data = match ip {
             IpAddr::V4(ip) => RData::A(A(*ip)),
             IpAddr::V6(ip) => RData::AAAA(AAAA(*ip)),
         };
-        if q.query_type() == data.record_type() || q.query_type() == RecordType::ANY {
-            answer.add_answer(Record::from_rdata(q.name().clone(), 60, data));
+        if q.query_type == data.record_type() || q.query_type == RecordType::ANY {
+            answer.add_answer(Record::from_rdata(q.name.clone(), 60, data));
         }
-    } else if !s.target.is_empty() && request.recursion_desired() {
+    } else if !s.target.is_empty() && request.metadata.recursion_desired {
         let bytes = exchange(&s.target, packet).await?;
         let upstream = Message::from_vec(&bytes)?;
         ensure!(
-            upstream.id() == request.id()
-                && upstream.queries() == request.queries()
-                && upstream.message_type() == MessageType::Response,
+            upstream.metadata.id == request.metadata.id
+                && upstream.queries == request.queries
+                && upstream.metadata.message_type == MessageType::Response,
             "invalid reply"
         );
         return Ok(bytes);
     } else {
-        answer.set_response_code(ResponseCode::NXDomain);
+        answer.metadata.response_code = ResponseCode::NXDomain;
     }
     Ok(answer.to_vec()?)
 }

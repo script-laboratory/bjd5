@@ -60,10 +60,10 @@ users = { local = "BJD_LOCAL_PASSWORD" }
 
 | kind | 実装範囲と追加設定 |
 | --- | --- |
-| web | root 以下の静的ファイルと index.html。HTTPS は certificate に PFX パス、password_env に秘密鍵パスワードの環境変数名を指定 |
+| web | root 以下の静的ファイルと index.html。users を指定すると全パスで Basic 認証が必須。HTTPS は certificate に PFX パス、password_env に秘密鍵パスワードの環境変数名を指定 |
 | dns / dns_tcp | UDP / TCP。records = { "host.test" = "127.0.0.1" } で A または AAAA。target に上流 DNS の host:port を指定すると未知の名前の再帰要求を UDP 転送 |
 | dhcp | DHCPv4 の固定予約、DISCOVER と REQUEST、リース1時間。下記の例を参照 |
-| ftp | root、users を指定。パッシブ転送、一覧、取得。writable = true で新規ファイルの保存を許可 |
+| ftp | root、users を指定。コマンドは改行込みで最大512バイト。パッシブ転送、一覧、取得。writable = true で新規ファイルの保存を許可 |
 | tftp | root 内のファイルを octet モードで取得 |
 | smtp / pop3 | ローカル配送と取得。root と users を共有。SMTP の domain に一致する登録宛先のみ受信。SMTP は users の名前のみ参照。上限10 MiB |
 | web_api | root、users を指定。Basic 認証で本人の GET /mail/message。writable = true で DELETE /mail/message?filename=ファイル名 と全 SMTP の PUT /mail/control?service=start または stop を許可 |

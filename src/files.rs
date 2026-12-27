@@ -109,7 +109,7 @@ pub async fn ftp(mut c: Client, s: &Server) -> Result<()> {
     let mut cwd = String::new();
     reply(&mut c, "220 BlackJumboDog FTP").await?;
     loop {
-        let (verb, arg) = command(&mut c).await?;
+        let (verb, arg) = command(&mut c, 512).await?;
         let name = if arg.starts_with('/') {
             arg.clone()
         } else {

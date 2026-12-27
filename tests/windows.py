@@ -43,8 +43,10 @@ def exercise(directory):
     body = b'BlackJumboDog' * 80
     (www / 'index.html').write_bytes(body)
     users = 'users={local="BJD_TEST_PW"}'
-    add('web', 'root="www"')
+    public_port = add('web', 'root="www"')
     add('proxy_http', target('web'))
+    ports['protected'] = add('web', 'root="www"\n' + users)
+    ports['web'] = public_port
     add('sample')
     add('tcp_tunnel', target('sample'))
     add('dns', 'records={"bjd.test"="127.0.0.1"}', True)
@@ -129,6 +131,14 @@ def verify(ports, body, password):
             data += packet[4:]
             udp.sendto(bytes([0, 4, 0, block]), peer)
         assert data == body
+    with socket.create_connection((HOST, ports['ftp'])) as control:
+        with control.makefile('rb') as replies:
+            assert replies.readline().startswith(b'220')
+            control.sendall(b'NOOP ' + b'x' * 505 + b'\r\n')
+            assert replies.readline()
+            control.sendall(b'NOOP ' + b'x' * 506 + b'\r\n')
+            assert not replies.readline()
+
     with ftplib.FTP() as ftp:
         ftp.connect(HOST, ports['ftp'])
         ftp.login('local', password)
@@ -141,6 +151,9 @@ def verify(ports, body, password):
     with smtplib.SMTP(HOST, ports['proxy_smtp'], local_hostname='localhost') as smtp:
         smtp.sendmail('test@bjd.test', 'local@bjd.test', 'Subject: test\r\n\r\n.body')
     headers = {'Authorization': 'Basic ' + base64.b64encode(f'local:{password}'.encode()).decode()}
+    get('protected', '/', 401)
+    get('protected', '/', 401, {'Authorization': headers['Authorization'].replace('Basic', 'Unknown')})
+    assert get('protected', '/', headers=headers) == body
     get('remote', '/services', 401)
     services = json.loads(get('remote', '/services', headers=headers))
     assert services[0]['server'].startswith('Web ') and services[0]['accepted'] > 0

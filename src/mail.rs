@@ -18,7 +18,7 @@ pub async fn smtp(mut c: Client, s: &Server) -> Result<()> {
     let mut sender = false;
     let mut recipients = Vec::new();
     loop {
-        let (verb, arg) = command(&mut c).await?;
+        let (verb, arg) = command(&mut c, LINE_LIMIT).await?;
         let response = match verb.as_str() {
             "QUIT" => return reply(&mut c, "221 Bye").await,
             "HELO" | "EHLO" | "RSET" => {
@@ -60,7 +60,7 @@ pub async fn smtp(mut c: Client, s: &Server) -> Result<()> {
                 reply(&mut c, "354 End with .").await?;
                 let mut body = Vec::new();
                 loop {
-                    let bytes = line(&mut c).await?;
+                    let bytes = line(&mut c, LINE_LIMIT).await?;
                     if bytes == b"." {
                         break;
                     }
@@ -104,7 +104,7 @@ pub async fn pop(mut c: Client, s: &Server) -> Result<()> {
     let mut user = String::new();
     reply(&mut c, "+OK BlackJumboDog POP3").await?;
     loop {
-        let (verb, arg) = command(&mut c).await?;
+        let (verb, arg) = command(&mut c, LINE_LIMIT).await?;
         match verb.as_str() {
             "QUIT" => return reply(&mut c, "+OK Bye").await,
             "USER" => {
@@ -123,7 +123,7 @@ pub async fn pop(mut c: Client, s: &Server) -> Result<()> {
     let mut deleted = vec![false; paths.len()];
     reply(&mut c, "+OK Logged in").await?;
     loop {
-        let (verb, arg) = command(&mut c).await?;
+        let (verb, arg) = command(&mut c, LINE_LIMIT).await?;
         let index = arg
             .parse::<usize>()
             .ok()

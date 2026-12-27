@@ -14,6 +14,9 @@ use serde_json::json;
 use tower_http::services::ServeFile;
 
 async fn web(State(s): State<Arc<Server>>, request: Request) -> Result<Response, StatusCode> {
+    if !s.users.is_empty() && authenticated_user(&s, &request).is_none() {
+        return Ok(challenge());
+    }
     let path = percent_decode_str(request.uri().path())
         .decode_utf8()
         .map_err(|_| StatusCode::BAD_REQUEST)?;
@@ -43,23 +46,8 @@ async fn web(State(s): State<Arc<Server>>, request: Request) -> Result<Response,
 }
 
 async fn api(State(s): State<Arc<Server>>, req: Request) -> Response {
-    let auth = req
-        .headers()
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Basic "))
-        .and_then(|v| STANDARD.decode(v).ok())
-        .and_then(|v| String::from_utf8(v).ok());
-    let Some((user, _)) = auth
-        .as_deref()
-        .and_then(|v| v.split_once(':'))
-        .filter(|(u, p)| s.users.get(*u).is_some_and(|v| v == p))
-    else {
-        return (
-            StatusCode::UNAUTHORIZED,
-            [(header::WWW_AUTHENTICATE, "Basic realm=\"BJD\"")],
-        )
-            .into_response();
+    let Some(user) = authenticated_user(&s, &req) else {
+        return challenge();
     };
     if s.kind == Kind::Remote {
         return remote(&s, &req);
@@ -228,4 +216,24 @@ fn remote(s: &Server, req: &Request) -> Response {
     };
     server.paused.store(paused, Ordering::Relaxed);
     StatusCode::NO_CONTENT.into_response()
+}
+
+fn challenge() -> Response {
+    (
+        StatusCode::UNAUTHORIZED,
+        [(header::WWW_AUTHENTICATE, "Basic realm=\"BJD\"")],
+    )
+        .into_response()
+}
+
+fn authenticated_user<'a>(s: &'a Server, req: &Request) -> Option<&'a str> {
+    let mut values = req.headers().get_all(header::AUTHORIZATION).iter();
+    let (scheme, encoded) = values.next()?.to_str().ok()?.split_once(' ')?;
+    if values.next().is_some() || !scheme.eq_ignore_ascii_case("Basic") {
+        return None;
+    }
+    let decoded = String::from_utf8(STANDARD.decode(encoded.trim_start_matches(' ')).ok()?).ok()?;
+    let (user, password) = decoded.split_once(':')?;
+    let (name, expected) = s.users.get_key_value(user)?;
+    (password == expected).then_some(name)
 }

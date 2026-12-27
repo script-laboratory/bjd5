@@ -15,6 +15,7 @@ tmp.ini.txt
 *.suo
 *.sln.docstates
 *.tlb
+/target/
 *.tlh
 *.bak
 *.cache
@@ -31,7 +32,6 @@ _ReSharper*/
 Setup/Setup/Express
 BJD/out
 BJDTest/$$Tmp.ini
-
 
 
 

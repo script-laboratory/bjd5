@@ -1,0 +1,31 @@
+[package]
+name = "bjd"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+
+[dependencies]
+anyhow = "1"
+axum = "0.8"
+base64 = "0.22"
+# Provide the critical section implementation used by hickory's once_cell.
+critical-section = { version = "1.2", features = ["std"] }
+hickory-proto = "0.25"
+hyper = { version = "1", features = ["server", "client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio", "service"] }
+ipnet = { version = "2", features = ["serde"] }
+native-windows-gui = { version = "1.0.13", default-features = false, features = ["textbox", "timer", "notice", "menu", "tray-notification", "cursor"] }
+percent-encoding = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+time = { version = "0.3", features = ["formatting", "macros"] }
+tokio = { version = "1", features = ["full"] }
+tokio-native-tls = "0.3"
+toml = "0.9"
+tower-http = { version = "0.6", features = ["fs"] }
+uuid = { version = "1", features = ["v4"] }
+windows-service = "0.8"
+
+[profile.release]
+strip = true

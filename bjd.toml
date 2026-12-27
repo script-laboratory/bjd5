@@ -1,0 +1,9 @@
+[[server]]
+kind = "web"
+listen = "127.0.0.1:8080"
+root = "www"
+
+[[server]]
+kind = "dns"
+listen = "127.0.0.1:53535"
+records = { "bjd.test" = "127.0.0.1" }

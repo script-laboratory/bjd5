@@ -1,7 +1,6 @@
 use super::*;
 use axum::{
     Json, Router,
-    body::Body,
     extract::{Request, State},
     http::{StatusCode, header},
     response::{IntoResponse, Response},
@@ -112,7 +111,7 @@ async fn serve_http<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Se
     let router = match s.kind {
         Kind::Web => Router::new().fallback(web),
         Kind::WebApi | Kind::Remote => Router::new().fallback(api),
-        _ => Router::new().fallback(forward),
+        _ => unreachable!(),
     }
     .with_state(s);
     http1::Builder::new()
@@ -120,64 +119,6 @@ async fn serve_http<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Se
         .with_upgrades()
         .await?;
     Ok(())
-}
-
-async fn forward(
-    State(s): State<Arc<Server>>,
-    mut request: Request,
-) -> Result<Response, StatusCode> {
-    let uri = request.uri().clone();
-    let authority = uri.authority().ok_or(StatusCode::BAD_REQUEST)?;
-    let target = format!(
-        "{}:{}",
-        authority.host(),
-        authority.port_u16().unwrap_or(80)
-    );
-    if !target.eq_ignore_ascii_case(&s.target) {
-        return Err(StatusCode::FORBIDDEN);
-    }
-    let mut upstream = TcpStream::connect(&s.target)
-        .await
-        .map_err(|_| StatusCode::BAD_GATEWAY)?;
-    if request.method() == "CONNECT" {
-        tokio::spawn(async move {
-            if let Ok(upgraded) = hyper::upgrade::on(request).await {
-                let _ =
-                    tokio::io::copy_bidirectional(&mut TokioIo::new(upgraded), &mut upstream).await;
-            }
-        });
-        return Ok(StatusCode::OK.into_response());
-    }
-    *request.uri_mut() = uri
-        .path_and_query()
-        .map_or("/", |p| p.as_str())
-        .parse()
-        .map_err(|_| StatusCode::BAD_REQUEST)?;
-    request.headers_mut().insert(
-        header::HOST,
-        authority
-            .as_str()
-            .parse()
-            .map_err(|_| StatusCode::BAD_REQUEST)?,
-    );
-    for key in [
-        "proxy-authorization",
-        "proxy-connection",
-        "connection",
-        "upgrade",
-    ] {
-        request.headers_mut().remove(key);
-    }
-    let (mut sender, connection) =
-        hyper::client::conn::http1::handshake::<_, Body>(TokioIo::new(upstream))
-            .await
-            .map_err(|_| StatusCode::BAD_GATEWAY)?;
-    tokio::spawn(connection);
-    sender
-        .send_request(request)
-        .await
-        .map(|r| r.map(Body::new))
-        .map_err(|_| StatusCode::BAD_GATEWAY)
 }
 
 fn remote(s: &Server, req: &Request) -> Response {
@@ -227,7 +168,15 @@ fn challenge() -> Response {
 }
 
 fn authenticated_user<'a>(s: &'a Server, req: &Request) -> Option<&'a str> {
-    let mut values = req.headers().get_all(header::AUTHORIZATION).iter();
+    basic_user(s, req.headers(), header::AUTHORIZATION)
+}
+
+pub fn basic_user<'a>(
+    s: &'a Server,
+    headers: &hyper::HeaderMap,
+    field: header::HeaderName,
+) -> Option<&'a str> {
+    let mut values = headers.get_all(field).iter();
     let (scheme, encoded) = values.next()?.to_str().ok()?.split_once(' ')?;
     if values.next().is_some() || !scheme.eq_ignore_ascii_case("Basic") {
         return None;

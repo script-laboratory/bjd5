@@ -158,7 +158,7 @@ impl Form {
         self.writable.set_visible(writable.is_some());
         self.writable.set_text(writable.unwrap_or_default());
         self.writable
-            .set_check_state(checked(draft.is_some_and(|d| d.writable)));
+            .set_check_state(checked(draft.is_some_and(|d| d.option_checked)));
         for (index, row) in self.rows.iter().enumerate() {
             let field = draft.and_then(|d| d.fields.get(index));
             row.caption.set_visible(field.is_some());
@@ -168,6 +168,11 @@ impl Form {
                 let browse = matches!(*key, "root" | "certificate");
                 row.caption.set_text(caption);
                 row.input.set_size(if browse { 312 } else { 400 }, 27);
+                row.input.set_placeholder_text(match *key {
+                    "allow_domains" => Some("空欄で全許可　例: example.org, example.com"),
+                    "deny_domains" => Some("例: blocked.example.org, example.net"),
+                    _ => None,
+                });
                 row.input.set_text(value);
                 row.browse.set_visible(browse);
             }
@@ -221,7 +226,7 @@ impl Form {
             }
         }
         if d.write_label().is_some() {
-            d.writable = self.writable.check_state() == CheckBoxState::Checked;
+            d.option_checked = self.writable.check_state() == CheckBoxState::Checked;
         }
     }
 

@@ -16,6 +16,38 @@ BlackJumboDog
 
 [公式ドキュメント（導入編）](https://www.sapporoworks.ne.jp/spw/?page_id=517) を参考に、Rust 版で利用できる項目を表示します。
 
+### 社内からインターネットへのフォワードプロキシ
+
+1. 管理画面で「フォワードプロキシ」を追加し、待受 IP をサーバーの社内側 IP（例 192.168.10.5）、ポートを 3128 にします。
+2. ACL に社内端末の範囲（例 192.168.10.0/24）を入力します。空欄はこの PC のみで、/0 は指定できません。Windows ファイアウォールで同じ範囲からの TCP 3128 を許可します。
+3. 「設定を検査」→「保存して反映」で起動します。端末の HTTP と HTTPS の両方に同じ HTTP プロキシを指定します。端末から次の例で確認できます。
+
+```powershell
+curl.exe -x http://192.168.10.5:3128 http://example.com/
+curl.exe -x http://192.168.10.5:3128 https://example.org/
+```
+
+同じ設定を TOML で追加する場合の例です。
+
+```toml
+[[server]]
+kind = "forward_proxy"
+listen = "192.168.10.5:3128"
+allow = ["192.168.10.0/24"]
+http_ports = [80]
+connect_ports = [443]
+allow_domains = []
+deny_domains = []
+access_log = false
+# users = { alice = "BJD_PROXY_ALICE" }
+```
+
+- ポートとドメインは GUI ではカンマ区切りです。ポートの空欄は HTTP 80、CONNECT 443 に戻ります。ループバック、プライベート IP、リンクローカルなどは名前解決後にも除外します。
+- 許可ドメインが空欄なら公開 IP 宛てを許可します。指定時はその名前と配下だけを許可し、IP 直接指定も拒否します。例えば許可に example.org、拒否に blocked.example.org を入力すると、後者とその配下を除外できます。拒否が優先です。ドメインは ASCII で入力してください。
+- ユーザーを登録すると Basic プロキシ認証が必須になります。例では起動前に環境変数 BJD_PROXY_ALICE にパスワードを設定します。端末からプロキシまでの認証情報は平文相当のため、信頼できる社内回線で利用してください。
+- 「アクセスログを記録」で設定フォルダーの proxy-access.jsonl に時刻、接続元 IP、メソッド、要求先ホスト、ポート、応答コードを追記します。CONNECT の 200 はトンネル確立を示します。
+- CONNECT は要求されたホストとポートを検査し、その先の TLS 通信をそのまま中継します。暗号化された URL や内容の検査、キャッシュは未対応です。待受ごとに同時 128 接続、接続開始から最大 30 分です。
+
 ### ビルドとテスト
 
 Windows x64、Git Bash、Rust stable の x86_64-pc-windows-gnu、MinGW-w64 の bin を PATH に設定します。Windows Server 2022 で確認しました。実通信テストは Python 3.13 の標準ライブラリを使います。
@@ -82,6 +114,7 @@ users = { local = "BJD_LOCAL_PASSWORD" }
 | remote | 管理者用 users を指定。Basic 認証で GET /services。writable = true で PUT /services/0?action=pause または resume により指定 ID の新規受付を制御。外部待受には HTTPS が必須。web_api と remote の証明書設定は web と共通 |
 | sip | UDP の OPTIONS、REGISTER、Expires による登録管理。認証と通話中継は未対応 |
 | tcp_tunnel / udp_tunnel | target に固定の host:port を指定。UDP は要求ごとに応答1件 |
+| forward_proxy | 社内端末から外部向けの HTTP 転送と HTTPS CONNECT |
 | proxy_http | target に指定した1宛先への HTTP と CONNECT |
 | proxy_ftp / proxy_smtp / proxy_pop3 / proxy_telnet | target 宛ての TCP 転送。FTP は制御接続のみ |
 | sample | TCP で1行を受け取り、その行を返す |
@@ -100,6 +133,6 @@ reservations = { "02:00:00:00:00:01" = "192.0.2.5" }
 
 ### C# 版との互換性
 
-C# 版は元のソリューションから参照できます。Rust 版は独立した実行ファイルです。旧 Option.ini、メール保存形式、プラグイン、リモート管理プロトコルには非互換です。設定は手動で移行してください。旧 GUI 固有の詳細設定・ログ機能、CGI・SSI、DNS ゾーン管理、動的 DHCP、外部メール配送・メーリングリスト、プロキシのキャッシュ・フィルター、インストーラー等は未移植です。
+C# 版は元のソリューションから参照できます。Rust 版は独立した実行ファイルです。旧 Option.ini、メール保存形式、プラグイン、リモート管理プロトコルには非互換です。設定は手動で移行してください。旧 GUI 固有の詳細設定・ログ機能、CGI・SSI、DNS ゾーン管理、動的 DHCP、外部メール配送・メーリングリスト、プロキシのキャッシュ・コンテンツフィルター、インストーラー等は未移植です。
 
 [Apache License Version 2.0](LICENSE)

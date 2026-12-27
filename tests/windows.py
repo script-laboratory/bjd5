@@ -47,6 +47,8 @@ def exercise(directory):
     add('proxy_http', target('web'))
     ports['protected'] = add('web', 'root="www"\n' + users)
     ports['web'] = public_port
+    ports['acl_denied'] = add('forward_proxy', 'allow=["192.0.2.0/24"]')
+    add('forward_proxy', 'access_log=true\ndeny_domains=["blocked.example.org"]\n' + users)
     add('sample')
     add('tcp_tunnel', target('sample'))
     add('dns', 'records={"bjd.test"="127.0.0.1"}', True)
@@ -74,6 +76,9 @@ reservations={"02:00:00:00:00:01"="192.0.2.5"}""", True)
         try:
             assert proc.stdout.readline()
             verify(ports, body, password)
+            log = (directory / 'proxy-access.jsonl').read_text()
+            assert password not in log and 'private-query' not in log
+            assert {json.loads(line)['status'] for line in log.splitlines()} >= {407, 403, 400}
         finally:
             proc.terminate()
             proc.wait(5)
@@ -94,6 +99,26 @@ def verify(ports, body, password):
     get('web', '/index.html%3A%3A$DATA', 404)
     assert get('proxy_http', f'http://{HOST}:{ports["web"]}/') == body
     get('proxy_http', 'http://example.org/', 403)
+    tunnel = http.client.HTTPConnection(HOST, ports['proxy_http'])
+    try:
+        tunnel.set_tunnel(HOST, ports['web'])
+        tunnel.request('GET', '/')
+        assert tunnel.getresponse().read() == body
+    finally:
+        tunnel.close()
+    token = base64.b64encode(f'local:{password}'.encode()).decode()
+    auth = {'Proxy-Authorization': 'Basic ' + token}
+    get('forward_proxy', 'http://example.org/', 407)
+    get('forward_proxy', 'http://example.org/', 407, {'Authorization': 'Basic ' + token})
+    get('forward_proxy', '/', 400, auth)
+    for dest in ['127.0.0.1', '[::1]', '10.0.0.1', 'blocked.example.org', 'example.org:25']:
+        get('forward_proxy', f'http://{dest}/?private-query', 403, auth)
+    with socket.create_connection((HOST, ports['acl_denied'])) as denied:
+        try:
+            denied.sendall(b'GET http://127.0.0.1/ HTTP/1.1\r\nHost: localhost\r\n\r\n')
+            assert denied.recv(1) == b''
+        except ConnectionError:
+            pass
     with socket.create_connection((HOST, ports['tcp_tunnel'])) as client:
         client.sendall(b'hello\r\n')
         assert client.makefile('rb').readline() == b'hello\r\n'

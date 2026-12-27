@@ -3,6 +3,7 @@ mod desktop;
 mod dhcp;
 mod files;
 mod mail;
+mod proxy;
 mod service;
 mod settings;
 mod sip;
@@ -50,6 +51,7 @@ enum Kind {
     Smtp,
     Pop3,
     ProxyHttp,
+    ForwardProxy,
     ProxySmtp,
     ProxyPop3,
     ProxyTelnet,
@@ -78,6 +80,16 @@ struct Server {
     #[serde(default)]
     writable: bool,
     network: Option<dhcp::Network>,
+    #[serde(default)]
+    http_ports: Vec<u16>,
+    #[serde(default)]
+    connect_ports: Vec<u16>,
+    #[serde(default)]
+    allow_domains: Vec<String>,
+    #[serde(default)]
+    deny_domains: Vec<String>,
+    #[serde(default)]
+    access_log: bool,
     #[serde(skip)]
     registrar: sip::Registrar,
     certificate: Option<PathBuf>,
@@ -121,6 +133,18 @@ impl Server {
     }
     fn prepare(&mut self) -> Result<()> {
         use Kind::*;
+        if self.kind == ForwardProxy {
+            proxy::prepare(self)?;
+        } else {
+            ensure!(
+                self.http_ports.is_empty()
+                    && self.connect_ports.is_empty()
+                    && self.allow_domains.is_empty()
+                    && self.deny_domains.is_empty()
+                    && !self.access_log,
+                "転送ポリシーはフォワードプロキシ専用です"
+            );
+        }
         if self.kind == Dhcp {
             ensure!(
                 self.listen.is_ipv4(),
@@ -185,7 +209,7 @@ impl Server {
             self.records = names;
         }
         if matches!(self.kind, Ftp | Pop3 | Smtp | WebApi | Remote)
-            || (self.kind == Web && !self.users.is_empty())
+            || (matches!(self.kind, Web | ForwardProxy) && !self.users.is_empty())
         {
             ensure!(!self.users.is_empty(), "ユーザーを追加してください");
             for (user, var) in &mut self.users {
@@ -250,7 +274,8 @@ async fn session(mut stream: TcpStream, s: Arc<Server>) -> Result<()> {
             stream.write_u16(answer.len().try_into()?).await?;
             stream.write_all(&answer).await?;
         },
-        Web | WebApi | Remote | ProxyHttp => web::serve(stream, s).await?,
+        Web | WebApi | Remote => web::serve(stream, s).await?,
+        ProxyHttp | ForwardProxy => proxy::serve(stream, s).await?,
         Ftp => files::ftp(BufReader::new(stream), &s).await?,
         Smtp => mail::smtp(BufReader::new(stream), &s).await?,
         Pop3 => mail::pop(BufReader::new(stream), &s).await?,

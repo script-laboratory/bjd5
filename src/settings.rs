@@ -15,7 +15,8 @@ pub const TYPES: &[(&str, &str, u16)] = &[
     ("remote", "リモート管理", 8443),
     ("dhcp", "DHCP / 固定割り当て", 67),
     ("sip", "SIP 登録", 5060),
-    ("proxy_http", "HTTP プロキシ", 8081),
+    ("forward_proxy", "フォワードプロキシ", 3128),
+    ("proxy_http", "HTTP プロキシ（固定）", 8081),
     ("proxy_ftp", "FTP プロキシ", 8021),
     ("proxy_smtp", "SMTP プロキシ", 8025),
     ("proxy_pop3", "POP3 プロキシ", 8110),
@@ -36,8 +37,16 @@ pub struct Draft {
     pub allow: String,
     pub fields: Vec<(Field, String)>,
     pub entries: String,
-    pub writable: bool,
+    pub option_checked: bool,
     original: Table,
+}
+
+fn option_key(kind: &str) -> &'static str {
+    if kind == "forward_proxy" {
+        "access_log"
+    } else {
+        "writable"
+    }
 }
 
 fn fields(kind: &str) -> Vec<Field> {
@@ -46,6 +55,12 @@ fn fields(kind: &str) -> Vec<Field> {
         "web" | "ftp" | "tftp" => rows.push(("root", "公開フォルダー")),
         "smtp" | "pop3" | "web_api" => rows.push(("root", "メールフォルダー")),
         "dns" | "dns_tcp" => rows.push(("target", "上位 DNS（任意）")),
+        "forward_proxy" => rows.extend([
+            ("http_ports", "HTTP ポート（, 区切り）"),
+            ("connect_ports", "CONNECT ポート"),
+            ("allow_domains", "許可ドメイン（任意）"),
+            ("deny_domains", "拒否ドメイン（優先）"),
+        ]),
         "dhcp" => rows.extend([
             ("address", "サーバー IPv4"),
             ("mask", "サブネットマスク"),
@@ -69,7 +84,7 @@ fn fields(kind: &str) -> Vec<Field> {
 
 fn entry_key(kind: &str) -> Option<&'static str> {
     match kind {
-        "web" | "ftp" | "smtp" | "pop3" | "web_api" | "remote" => Some("users"),
+        "web" | "ftp" | "smtp" | "pop3" | "web_api" | "remote" | "forward_proxy" => Some("users"),
         "dns" | "dns_tcp" => Some("records"),
         "dhcp" => Some("reservations"),
         _ => None,
@@ -81,6 +96,7 @@ impl Draft {
         match self.kind {
             "dns" | "dns_tcp" => Some("DNS レコード　例　bjd.test = 127.0.0.1"),
             "dhcp" => Some("固定割り当て　例　00:11:22:33:44:55 = 192.168.1.10"),
+            "forward_proxy" => Some("プロキシ認証（任意）　ユーザー名 = パスワードの環境変数名"),
             "smtp" => Some("受信ユーザー　例　user1 = BJD_MAIL　（名前のみ使用）"),
             _ => entry_key(self.kind)
                 .map(|_| "ユーザー名 = パスワードの環境変数名　例　user1 = BJD_PASSWORD"),
@@ -88,6 +104,7 @@ impl Draft {
     }
     pub fn write_label(&self) -> Option<&'static str> {
         match self.kind {
+            "forward_proxy" => Some("アクセスログを記録"),
             "ftp" => Some("アップロードを許可"),
             "web_api" => Some("削除と SMTP 操作を許可"),
             "remote" => Some("一時停止・再開を許可"),
@@ -128,6 +145,31 @@ impl Draft {
         let fields = fields(kind)
             .into_iter()
             .map(|field| {
+                if kind == "forward_proxy" {
+                    let values = original.get(field.0).and_then(Value::as_array);
+                    let text = values
+                        .into_iter()
+                        .flatten()
+                        .map(|v| match v {
+                            Value::String(s) => s.clone(),
+                            other => other.to_string(),
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let default = match field.0 {
+                        "http_ports" => "80",
+                        "connect_ports" => "443",
+                        _ => "",
+                    };
+                    return (
+                        field,
+                        if text.is_empty() {
+                            default.to_owned()
+                        } else {
+                            text
+                        },
+                    );
+                }
                 let text = source
                     .and_then(|t| t.get(field.0))
                     .and_then(Value::as_str)
@@ -162,8 +204,8 @@ impl Draft {
                 .get("enabled")
                 .and_then(Value::as_bool)
                 .unwrap_or(true),
-            writable: original
-                .get("writable")
+            option_checked: original
+                .get(option_key(kind))
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
             original,
@@ -200,7 +242,7 @@ impl Draft {
         }
         table.insert("allow".into(), Value::Array(allow));
         if self.write_label().is_some() {
-            table.insert("writable".into(), self.writable.into());
+            table.insert(option_key(self.kind).into(), self.option_checked.into());
         }
         let target = if self.kind == "dhcp" {
             table
@@ -213,6 +255,23 @@ impl Draft {
         };
         for ((key, label), value) in &self.fields {
             let value = value.trim();
+            if self.kind == "forward_proxy" {
+                let mut values = Vec::new();
+                if !value.is_empty() {
+                    for item in value.split(',').map(str::trim) {
+                        ensure!(!item.is_empty(), "{label}に空の項目があります");
+                        values.push(if key.ends_with("_ports") {
+                            Value::from(item.parse::<u16>().map(i64::from).with_context(|| {
+                                format!("{label}はカンマ区切りのポート番号です")
+                            })?)
+                        } else {
+                            Value::from(item)
+                        });
+                    }
+                }
+                target.insert((*key).into(), Value::Array(values));
+                continue;
+            }
             if self.kind == "dhcp" && !value.is_empty() {
                 value
                     .parse::<std::net::Ipv4Addr>()
@@ -382,6 +441,10 @@ mod tests {
                     "address" => "192.168.1.1",
                     "mask" => "255.255.255.0",
                     "router" | "dns" => "192.168.1.2",
+                    "http_ports" => "80, 8080",
+                    "connect_ports" => "443",
+                    "allow_domains" => "example.org",
+                    "deny_domains" => "blocked.example.org",
                     "target" => "localhost:9999",
                     "domain" => "example.test",
                     "root" => "公開フォルダー",

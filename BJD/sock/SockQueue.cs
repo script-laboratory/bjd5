@@ -65,12 +65,18 @@ namespace Bjd.sock{
 
         //キューからの１行取り出し(\r\nを削除しない)
         public byte[] DequeueLine(){
+            return DequeueLine(int.MaxValue);
+        }
+
+        // Null signals a line that cannot fit, including its terminator.
+        internal byte[] DequeueLine(int limit){
             if (!_modify){
                 return new byte[0];
             }
             lock (this){
                 for (var i = 0; i < _db.Length; i++){
                     if (_db[i] != '\n'){
+                        if (i + 1 >= limit) return null;
                         continue;
                     }
                     var retBuf = new byte[i + 1]; //\r\nを削除しない

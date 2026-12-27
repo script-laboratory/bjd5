@@ -98,6 +98,18 @@ namespace FtpServerTest {
         }
 
         [Test]
+        public void CommandLimitIncludesTerminator() {
+            CheckBanner(_v4Cl.StringRecv(3, this));
+            _v4Cl.StringSend(new string('X', 510));
+            Assert.That(_v4Cl.StringRecv(3, this), Is.StringStarting("500 "));
+
+            CheckBanner(_v6Cl.StringRecv(3, this));
+            _v6Cl.StringSend(new string('X', 511));
+            Assert.That(_v6Cl.StringRecv(3, this), Is.Null);
+            Assert.That(_v6Cl.SockState, Is.Not.EqualTo(SockState.Connect));
+        }
+
+        [Test]
         public void ステータス情報_ToString_の出力確認_V4() {
 
             var sv = _v4Sv;

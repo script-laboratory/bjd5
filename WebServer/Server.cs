@@ -20,14 +20,7 @@ namespace WebServer {
         readonly AttackDb _attackDb;//自動拒否
 
 
-        //通常は各ポートごと１種類のサーバが起動するのでServerTread.option を使用するが、
-        //バーチェルホストの場合、１つのポートで複数のサーバが起動するのでオプションリスト（webOptionList）
-        //から適切なものを選択し、opBaseにコピーして使用する
-        //_subThreadが呼び出されるまでは、ポート番号の代表である ServerThread.option （webOptionList[0]と同じ ）が使用されている
-        //Ver5.1.4
         readonly List<WebDavDb> _webDavDbList = new List<WebDavDb>();
-        WebDavDb _webDavDb;//WevDAVのDethプロパテイを管理するクラス
-        
         protected List<OneOption> WebOptionList = null;
 
         //通常のServerThreadの子クラスと違い、オプションはリストで受け取る
@@ -49,10 +42,10 @@ namespace WebServer {
             //WebDAVリストの初期化
             foreach (var o in WebOptionList) {
                 if(o.UseServer) {
-                    _webDavDbList.Add(new WebDavDb(kernel,NameTag));
+                    _webDavDbList.Add(new WebDavDb(kernel,o.NameTag));
                 }
             }
-            _webDavDb = _webDavDbList[0];
+
             
             //Ver5.1.2「Cgiパス」「WebDAVパス」「別名」のオプションの修正
             var tagList = new List<string> { "cgiPath", "webDavPath", "aliaseList" };
@@ -121,13 +114,7 @@ namespace WebServer {
 
             var remoteIp = sockTcp.RemoteIp;
 
-            //opBase 及び loggerはバーチャルホストで変更されるので、
-            //このポインタを初期化に使用できない
-
             bool keepAlive = true;//レスポンスが終了したとき接続を切断しないで継続する 
-
-            //1回目の通信でバーチャルホストの検索を実施する
-            var checkVirtual = true;
 
             var request = new Request(Logger,sockTcp);//リクエストライン処理クラス
             
@@ -150,16 +137,6 @@ namespace WebServer {
                 int responseCode;
 
                 //***************************************************************
-                // ドキュメント生成クラスの初期化
-                //***************************************************************
-                var contentType = new ContentType(Conf);
-                var document = new Document(Kernel, Logger, Conf, sockTcp, contentType);
-
-                var authrization = new Authorization(Conf, Logger);
-                var authName = "";
-                
-
-                //***************************************************************
                 //データ取得
                 //***************************************************************
                 //リクエスト取得
@@ -179,6 +156,15 @@ namespace WebServer {
                 if (!recvHeader.Recv(sockTcp,(int)Conf.Get("timeOut"),this))
 　                   break;
 
+                // Keep host state local to this request, including on persistent connections.
+                var conf = SelectHost(recvHeader.GetVal("host"), sockTcp.LocalAddress.Address, sockTcp.LocalAddress.Port);
+                var logger = conf == this.Conf ? this.Logger : Kernel.CreateLogger(conf.NameTag, (bool)conf.Get("useDetailsLog"), this);
+                var webDavDb = _webDavDbList.Find(db => db.NameTag == conf.NameTag);
+                var contentType = new ContentType(conf);
+                var document = new Document(Kernel, logger, conf, sockTcp, contentType);
+
+                var authorization = new Authorization(conf, logger);
+                var authName = "";
                 {
                     //Ver5.1.x
                     var hostStr = recvHeader.GetVal("host");
@@ -200,24 +186,24 @@ namespace WebServer {
                                 if (len > 51200000) {
                                     len = 51200000;
                                 }
-                                var b = sockTcp.Recv((int)len, (int)Conf.Get("timeOut"),this);
+                                var b = sockTcp.Recv((int)len, (int)conf.Get("timeOut"),this);
                                 if (!inputStream.Add(b)) {
                                     errorCount++;//エラー蓄積
-                                    Logger.Set(LogKind.Error, null, 41, string.Format("content-Length={0} Recv={1}", max, inputStream.Length));
+                                    logger.Set(LogKind.Error, null, 41, string.Format("content-Length={0} Recv={1}", max, inputStream.Length));
                                 } else {
                                     errorCount = 0;//初期化
                                 }
-                                Logger.Set(LogKind.Detail, null,38, string.Format("Content-Length={0} {1}bytes Received.", max, inputStream.Length));
+                                logger.Set(LogKind.Detail, null,38, string.Format("Content-Length={0} {1}bytes Received.", max, inputStream.Length));
                                 if (errorCount > 5){//５回連続して受信が無かった場合、サーバエラー
                                     responseCode = 500;
                                     goto SEND;//サーバエラー
                                 }
                                 Thread.Sleep(10);
                             }
-                            Logger.Set(LogKind.Detail, null, 39, string.Format("Content-Length={0} {1}bytes", max, inputStream.Length));
+                            logger.Set(LogKind.Detail, null, 39, string.Format("Content-Length={0} {1}bytes", max, inputStream.Length));
                         }
                     }catch(Exception ex){
-                        Logger.Set(LogKind.Error, null, 40, ex.Message);
+                        logger.Set(LogKind.Error, null, 40, ex.Message);
                     }
                 }
 
@@ -244,13 +230,6 @@ namespace WebServer {
 
 
                 //***************************************************************
-                //バーチャルホストの検索を実施し、opBase、logger及び webDavDb を置き換える
-                //***************************************************************
-                if (checkVirtual) {//初回のみ
-                    ReplaceVirtualHost(recvHeader.GetVal("host"),sockTcp.LocalAddress.Address,sockTcp.LocalAddress.Port);
-                    checkVirtual = false;
-                }
-                //***************************************************************
                 //接続を継続するかどうかの判断 keepAliveの初期化
                 //***************************************************************
                 if (ssl != null) {
@@ -264,23 +243,14 @@ namespace WebServer {
                 }
 
                 //***************************************************************
-                // ドキュメント生成クラスの初期化
-                //***************************************************************
-                //var contentType = new ContentType(OneOption);
-                //var document = new Document(kernel,Logger,OneOption,sockTcp,contentType);
-
-
-                //***************************************************************
                 // ログ
                 //***************************************************************
-                Logger.Set(LogKind.Normal, sockTcp, ssl != null ? 23 : 24, request.LogStr);
+                logger.Set(LogKind.Normal, sockTcp, ssl != null ? 23 : 24, request.LogStr);
 
                 //***************************************************************
                 // 認証
                 //***************************************************************
-                //var authrization = new Authorization(OneOption,Logger);
-                //string authName = "";
-                if (!authrization.Check(request.Uri, recvHeader.GetVal("authorization"), ref authName)) {
+                if (!authorization.Check(request.Uri, recvHeader.GetVal("authorization"), ref authName)) {
                     responseCode = 401;
                     keepAlive = false;//切断
                     goto SEND;
@@ -289,7 +259,7 @@ namespace WebServer {
                 // 不正なURIに対するエラー処理
                 //***************************************************************
                 //URIを点検して不正な場合はエラーコードを返す
-                responseCode = CheckUri(sockTcp, request, recvHeader);
+                responseCode = CheckUri(sockTcp, request, recvHeader, conf, logger);
                 if (responseCode != 200) {
                     keepAlive = false;//切断
                     goto SEND;
@@ -298,9 +268,9 @@ namespace WebServer {
                 //***************************************************************
                 //ターゲットオブジェクトの初期化
                 //***************************************************************
-                var target = new Target(Conf,Logger);
+                var target = new Target(conf,logger);
                 if (target.DocumentRoot == null) {
-                    Logger.Set(LogKind.Error,sockTcp,14,string.Format("documentRoot={0}",Conf.Get("documentRoot")));//ドキュメントルートで指定されたフォルダが存在しません（処理を継続できません）
+                    logger.Set(LogKind.Error,sockTcp,14,string.Format("documentRoot={0}",conf.Get("documentRoot")));//ドキュメントルートで指定されたフォルダが存在しません（処理を継続できません）
                     break;//ドキュメントルートが無効な場合は、処理を継続できない
                 }
                 target.InitFromUri(request.Uri);
@@ -309,7 +279,7 @@ namespace WebServer {
                 // 送信ヘッダの追加
                 //***************************************************************
                 // 特別拡張 BlackJumboDog経由のリクエストの場合 送信ヘッダにRemoteHostを追加する
-                if ((bool)Conf.Get("useExpansion")) {
+                if ((bool)conf.Get("useExpansion")) {
                     if (recvHeader.GetVal("Host") != null) {
                         document.AddHeader("RemoteHost",sockTcp.RemoteAddress.Address.ToString());
                     }
@@ -324,7 +294,7 @@ namespace WebServer {
                 //メソッドに応じた処理 OPTIONS 対応 Ver5.1.x
                 //***************************************************************
                 if(WebDav.IsTarget(request.Method)){
-                    var webDav = new WebDav(Logger, _webDavDb, target, document, urlStr, recvHeader.GetVal("Depth"), contentType,(bool)Conf.Get("useEtag"));
+                    var webDav = new WebDav(logger, webDavDb, target, document, urlStr, recvHeader.GetVal("Depth"), contentType,(bool)conf.Get("useEtag"));
 
                     var inputBuf = new byte[0];
                     if(inputStream!=null){
@@ -354,7 +324,7 @@ namespace WebServer {
                         case HttpMethod.Move:
                             responseCode = 405;
                             //Destnationで指定されたファイルは書き込み許可されているか？
-                            var dstTarget = new Target(Conf,Logger);
+                            var dstTarget = new Target(conf,logger);
                             string destinationStr = recvHeader.GetVal("Destination");
                             if(destinationStr != null) {
                                 if(destinationStr.IndexOf("://") == -1) {
@@ -405,7 +375,7 @@ namespace WebServer {
                 //***************************************************************
                 //  隠し属性のファイルへのアクセス制御
                 //***************************************************************
-                if (!(bool)Conf.Get("useHidden")) {
+                if (!(bool)conf.Get("useHidden")) {
                     if ((target.Attr & FileAttributes.Hidden) == FileAttributes.Hidden) {
                         //エラーキュメントを生成する
                         responseCode = 404;
@@ -418,20 +388,20 @@ namespace WebServer {
                     keepAlive = false;//デフォルトで切断
                     
                     //環境変数作成
-                    var env = new Env(Kernel,Conf,request, recvHeader,sockTcp, target.FullPath);
+                    var env = new Env(Kernel,conf,request, recvHeader,sockTcp, target.FullPath);
                     
                     // 詳細ログ
-                    Logger.Set(LogKind.Detail,sockTcp,18,string.Format("{0} {1}",target.CgiCmd,Path.GetFileName(target.FullPath)));
+                    logger.Set(LogKind.Detail,sockTcp,18,string.Format("{0} {1}",target.CgiCmd,Path.GetFileName(target.FullPath)));
 
                     if (target.TargetKind == TargetKind.Cgi) {
 
                         var cgi = new Cgi();
-                        var cgiTimeout = (int)Conf.Get("cgiTimeout");
+                        var cgiTimeout = (int)conf.Get("cgiTimeout");
                         if (!cgi.Exec(target,request.Param,env,inputStream,out outputStream,cgiTimeout)) {
                             // エラー出力
                             var errStr = Encoding.ASCII.GetString(outputStream.GetBytes()); 
 
-                            Logger.Set(LogKind.Error,sockTcp,16,errStr);
+                            logger.Set(LogKind.Error,sockTcp,16,errStr);
                             responseCode = 500;
                             goto SEND;
                         }
@@ -452,10 +422,10 @@ namespace WebServer {
                         goto SEND;
                     } 
                     //SSI
-                    var ssi = new Ssi(Kernel, Logger,Conf, sockTcp, request, recvHeader);
+                    var ssi = new Ssi(Kernel, logger,conf, sockTcp, request, recvHeader);
                     if (!ssi.Exec(target,env,outputStream)) {
                         // エラー出力
-                        Logger.Set(LogKind.Error,sockTcp,22,MLang.GetString(outputStream.GetBytes()));
+                        logger.Set(LogKind.Error,sockTcp,22,MLang.GetString(outputStream.GetBytes()));
                         responseCode = 500;
                         goto SEND;
                     }
@@ -489,7 +459,7 @@ namespace WebServer {
                 //********************************************************************
                 // (1) useEtagがtrueの場合は、送信時にETagを付加する
                 // (2) If-None-Match 若しくはIf-Matchヘッダが指定されている場合は、排除対象かどうかの判断が必要になる
-                if ((bool)Conf.Get("useEtag") || recvHeader.GetVal("If-Match") != null || recvHeader.GetVal("If-None-Match") != null) {
+                if ((bool)conf.Get("useEtag") || recvHeader.GetVal("If-Match") != null || recvHeader.GetVal("If-None-Match") != null) {
                     //Ver5.1.5
                     //string etagStr = string.Format("\"{0:x}-{1:x}\"", target.FileInfo.Length, (target.FileInfo.LastWriteTimeUtc.Ticks / 10000000));
                     var etagStr = WebServerUtil.Etag(target.FileInfo);
@@ -507,7 +477,7 @@ namespace WebServer {
                             goto SEND;
                         }
                     }
-                    if ((bool)Conf.Get("useEtag"))
+                    if ((bool)conf.Get("useEtag"))
                         document.AddHeader("ETag",etagStr);
                 }
                 //********************************************************************
@@ -526,7 +496,7 @@ namespace WebServer {
 
                         //Ver5.3.5 ApacheKiller対処
                         if (tmp.Length > 20) {
-                            Logger.Set(LogKind.Secure, sockTcp,9000054, string.Format("[ Apache Killer ]Range:{0}", range));
+                            logger.Set(LogKind.Secure, sockTcp,9000054, string.Format("[ Apache Killer ]Range:{0}", range));
 
                             AutoDeny(false, remoteIp);
                             responseCode = 503;
@@ -609,7 +579,7 @@ namespace WebServer {
                 //Ver5.6.2 request.Send()廃止
                 var responseStr = request.CreateResponse(responseCode);
                 sockTcp.AsciiSend(responseStr);//レスポンス送信
-                Logger.Set(LogKind.Detail, sockTcp, 4, responseStr);//ログ
+                logger.Set(LogKind.Detail, sockTcp, 4, responseStr);//ログ
 
                 
                 document.Send(keepAlive,this);//ドキュメント本体送信
@@ -628,56 +598,27 @@ namespace WebServer {
         
         //********************************************************
         // Host:ヘッダを見て、バーチャルホストの設定にヒットした場合は
-        // オプション等を置き換える
+        // リクエストに適用する設定を返す
         //********************************************************
-        void ReplaceVirtualHost(string host, IPAddress ip,int port) {
-            
-            //Ver5.0.0-b12
-            if(host == null) {
-                return;
-            }
-
-            //Ver5.0.0-a6 仮想Webの検索をホスト名（アドレス）＋ポート番号に修正
-            for (int n = 0; n < 2; n++) {
-                if (n == 0) {//１回目はホスト名で検索する
-                    //Ver5.0.0-a6 「ホスト名:ポート番号」の形式で検索する
-                    if (host.IndexOf(':') < 0) {
-                        host = string.Format("{0}:{1}",host,port);
-                    }
-                    host = host.ToUpper();//ホスト名は、大文字・小文字を区別しない
-                } else {//２回目はアドレスで検索する
-                    host = string.Format("{0}:{1}",ip,port);
-                }
-
-                //バーチャルホスト指定の場合オプションを変更する
-                foreach (var op in WebOptionList) {
-                    //先頭のWeb-を削除する
-                    string name = op.NameTag.Substring(4).ToUpper();
-                    if (name == host) {
-                        if (op.NameTag != Conf.NameTag) {
-                            //Ver5.1.4 webDavDbを置き換える
-                            foreach(var db in _webDavDbList) {
-                                if(db.NameTag == op.NameTag) {
-                                    _webDavDb = db;
-                                }
-                            }
-                            //オプション及びロガーを再初期化する
-                            //OneOption = op;
-                            Conf = new Conf(op);
-                            Logger = Kernel.CreateLogger(op.NameTag, (bool)Conf.Get("useDetailsLog"), this);
+        Conf SelectHost(string host, IPAddress ip, int port) {
+            if (host != null) {
+                var authority = host.IndexOf(':') < 0 ? string.Format("{0}:{1}", host, port) : host;
+                foreach (var candidate in new[] { authority, string.Format("{0}:{1}", ip, port) }) {
+                    foreach (var option in WebOptionList) {
+                        if (option.UseServer && string.Equals(option.NameTag.Substring(4), candidate, StringComparison.OrdinalIgnoreCase)) {
+                            return option.NameTag == Conf.NameTag ? Conf : new Conf(option);
                         }
-                        return;
                     }
                 }
             }
+            return Conf;
         }
-
 
         //********************************************************
         //URIを点検して不正な場合はエラーコードを返す
         //return 200 エラーなし
         //********************************************************
-        int CheckUri(SockTcp sockTcp, Request request, Header recvHeader) {
+        int CheckUri(SockTcp sockTcp, Request request, Header recvHeader, Conf conf, Logger logger) {
             var responseCode = 200;
 
             // v2.3.1 Uri の１文字目が/で無い場合
@@ -698,8 +639,8 @@ namespace WebServer {
                 responseCode = 400;
 
                 // ..を参照するパスの排除
-            } else if (!(bool)Conf.Get("useDot") && 0 <= request.Uri.IndexOf("..")) {
-                Logger.Set(LogKind.Secure,sockTcp,13,"URI=" + request.Uri);//.. が含まれるリクエストは許可されていません。
+            } else if (!(bool)conf.Get("useDot") && 0 <= request.Uri.IndexOf("..")) {
+                logger.Set(LogKind.Secure,sockTcp,13,"URI=" + request.Uri);//.. が含まれるリクエストは許可されていません。
                 responseCode = 403;
             }
             return responseCode;

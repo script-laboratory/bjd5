@@ -26,7 +26,7 @@ namespace WebServer {
                 return false;
             }
             int index = authorization.IndexOf(' ');
-            if (0 <= index) {
+            if (index == 5 && authorization.StartsWith("Basic ", System.StringComparison.OrdinalIgnoreCase)) {
 
                 var str = authorization.Substring(index + 1);
                 //Ver5.0.0-b13
@@ -74,7 +74,7 @@ namespace WebServer {
                     break;
                 }
                 if (!find) {
-                    _logger.Set(LogKind.Secure,null,6, string.Format("user:{0} pass:{1}", user, pass));//�F�؃G���[�i�F�؃��X�g�ɒ�`����Ă��Ȃ����[�U����̃A�N�Z�X�ł��j";
+                    _logger.Set(LogKind.Secure,null,6, string.Format("user:{0}", user));//�F�؃G���[�i�F�؃��X�g�ɒ�`����Ă��Ȃ����[�U����̃A�N�Z�X�ł��j";
                     goto err;
                 }
             }
@@ -83,14 +83,14 @@ namespace WebServer {
             var oneUser = userList.Search(user);
             if (oneUser == null) {
                 //���[�U���X�g�ɏ�񂪑��݂��Ȃ�
-                _logger.Set(LogKind.Secure,null,7,string.Format("user:{0} pass:{1}", user, pass));//�F�؃G���[�i���[�U���X�g�ɓ��Y���[�U�̏�񂪂���܂���j";
+                _logger.Set(LogKind.Secure,null,7,string.Format("user:{0}", user));//�F�؃G���[�i���[�U���X�g�ɓ��Y���[�U�̏�񂪂���܂���j";
             } else {
                 if (oneUser.Pass == pass) {//�p�X���[�h��v
-                    _logger.Set(LogKind.Detail,null, 8,string.Format("Authrization success user:{0} pass:{1}", user, pass));//�F�ؐ���
+                    _logger.Set(LogKind.Detail,null, 8,string.Format("Authorization success user:{0}", user));//�F�ؐ���
                     return true;
                 }
                 //�p�X���[�h�s��v
-                _logger.Set(LogKind.Secure,null,9,string.Format("user:{0} pass:{1}", user, pass));//�F�؃G���[�i�p�X���[�h���Ⴂ�܂��j";
+                _logger.Set(LogKind.Secure,null,9,string.Format("user:{0}", user));//�F�؃G���[�i�p�X���[�h���Ⴂ�܂��j";
             }
 err:
             authName = oneAuth.AuthName;

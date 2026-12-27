@@ -64,7 +64,8 @@ namespace FtpServer{
 
                 Thread.Sleep(0);
 
-                var cmd = recvCmd(session.SockCtrl);
+                // Include CRLF in the 512-byte command limit.
+                var cmd = recvCmd(session.SockCtrl, 512);
                 if (cmd == null){
                     //�ؒf����Ă���
                     break;

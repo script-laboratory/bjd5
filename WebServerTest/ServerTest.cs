@@ -54,6 +54,17 @@ namespace WebServerTest {
 
 
         [Test]
+        public void VirtualHostUsesItsOwnAuthorizationOnFirstRequest() {
+            var client = Inet.Connect(new Kernel(), new Ip(IpKind.V4Localhost), 88, 10, null);
+            try {
+                client.Send(Encoding.ASCII.GetBytes("GET / HTTP/1.1\r\nHost: protected.test\r\n\r\n"));
+                Assert.That(client.StringRecv(3, this), Is.StringStarting("HTTP/1.1 401 "));
+            } finally {
+                client.Close();
+            }
+        }
+
+        [Test]
         public void ステータス情報_ToString_の出力確認_V4() {
 
             var sv = _v4Sv;

@@ -260,6 +260,10 @@ namespace Bjd.sock{
         //1行受信
         //切断・タイムアウトでnullが返される
         public byte[] LineRecv(int sec, ILife iLife){
+            return LineRecv(sec, iLife, int.MaxValue);
+        }
+
+        internal byte[] LineRecv(int sec, ILife iLife, int limit){
             var tout = new util.Timeout(sec);
 
             while (iLife.IsLife()){
@@ -267,7 +271,10 @@ namespace Bjd.sock{
                 if (_sockQueue.Length == 0){
                     Thread.Sleep(100);
                 }
-                byte[] buf = _sockQueue.DequeueLine();
+                byte[] buf = _sockQueue.DequeueLine(limit);
+                if (buf == null){
+                    return null;
+                }
                 //noEncode = false;//テキストである事が分かっている
                 Trace(TraceKind.Recv, buf, false);
                 if (buf.Length != 0){

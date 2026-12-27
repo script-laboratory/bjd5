@@ -36,7 +36,7 @@ namespace Bjd.server{
 
         //�X�e�[�^�X�\���p
         public override String ToString(){
-            var stat = IsJp ? "+ �T�[�r�X�� " : "+ In execution ";
+            var stat = IsJp ? "+ サービス中 " : "+ In execution ";
             if (ThreadBaseKind != ThreadBaseKind.Running){
                 stat = IsJp ? "- ��~ " : "- Initialization failure ";
             }
@@ -357,11 +357,15 @@ namespace Bjd.server{
         //�R�}���h�擾
 	    //�R�l�N�V�����ؒf�ȂǃG���[��������������null���Ԃ����
         protected Cmd recvCmd(SockTcp sockTcp){
+            return recvCmd(sockTcp, int.MaxValue);
+        }
+
+        protected Cmd recvCmd(SockTcp sockTcp, int limit){
             if (sockTcp.SockState != sock.SockState.Connect){
                 //�ؒf����Ă���
                 return null;
             }
-            var recvbuf = sockTcp.LineRecv(Timeout, this);
+            var recvbuf = sockTcp.LineRecv(Timeout, this, limit);
             //�ؒf���ꂽ�ꍇ
             if (recvbuf == null){
                 return null;

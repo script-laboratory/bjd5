@@ -284,6 +284,28 @@ impl Form {
 
 const TEXT_SIZES: [(&str, i32, i32); 3] = [("大", 17, 23), ("中", 14, 20), ("小", 12, 18)];
 
+fn preference_dir() -> Result<PathBuf> {
+    let local = env::var_os("LOCALAPPDATA").context("ユーザーの設定フォルダーが見つかりません")?;
+    Ok(PathBuf::from(local).join("BlackJumboDog"))
+}
+
+fn load_text_size(directory: &Path) -> usize {
+    fs::read_to_string(directory.join("text-size"))
+        .ok()
+        .and_then(|value| TEXT_SIZES.iter().position(|size| size.0 == value.trim()))
+        .unwrap_or_default()
+}
+
+fn save_text_size(directory: &Path, size: &str) -> Result<()> {
+    use std::io::Write;
+
+    fs::create_dir_all(directory)?;
+    let mut file = tempfile::NamedTempFile::new_in(directory)?;
+    file.write_all(size.as_bytes())?;
+    file.persist(directory.join("text-size"))?;
+    Ok(())
+}
+
 fn make_font(size: i32, weight: u32) -> Result<nwg::Font> {
     let mut font = nwg::Font::default();
     nwg::Font::builder()
@@ -320,7 +342,7 @@ struct Manager {
 }
 
 impl Manager {
-    fn build(window: &Window) -> Result<Self> {
+    fn build(window: &Window, initial_size: usize) -> Result<Self> {
         let mut fonts = Vec::new();
         for (_, body, heading) in TEXT_SIZES {
             fonts.push((make_font(body, 400)?, make_font(heading, 700)?));
@@ -329,7 +351,7 @@ impl Manager {
         nwg::ComboBox::builder()
             .parent(window)
             .collection(TEXT_SIZES.iter().map(|size| size.0.to_owned()).collect())
-            .selected_index(Some(0))
+            .selected_index(Some(initial_size))
             .build(&mut text_size)?;
         let mut list = nwg::ListBox::default();
         nwg::ListBox::builder().parent(window).build(&mut list)?;
@@ -617,7 +639,10 @@ pub fn run() -> Result<()> {
         .center(true)
         .flags(nwg::WindowFlags::WINDOW | nwg::WindowFlags::MINIMIZE_BOX)
         .build(&mut window)?;
-    let mut app = Manager::build(&window)?;
+    let initial_size = preference_dir()
+        .map(|dir| load_text_size(&dir))
+        .unwrap_or_default();
+    let mut app = Manager::build(&window, initial_size)?;
     app.select(0);
     window.set_visible(true);
     if let Err(error) = app.load().and_then(|_| {
@@ -630,6 +655,7 @@ pub fn run() -> Result<()> {
         nwg::modal_error_message(&window, "起動できませんでした", &format!("{error:#}"));
     }
     app.status();
+    let current_size = std::cell::Cell::new(initial_size);
     let state = RefCell::new(app);
     let handle = window.handle;
     let handler = nwg::full_bind_event_handler(&handle, move |event, data, handle| {
@@ -645,7 +671,29 @@ pub fn run() -> Result<()> {
                 }
             }
             nwg::Event::OnComboxBoxSelection if handle == app.text_size.handle => {
+                let Some(index) = app.text_size.selection() else {
+                    return;
+                };
+                if current_size.replace(index) == index {
+                    return;
+                }
                 app.apply_text_size(&window);
+                let size = TEXT_SIZES[index].0;
+                let question = format!(
+                    "文字サイズ「{size}」を次回起動時も使用しますか？
+
+「はい」を選ぶと文字サイズだけを保存します。
+編集中のサーバー設定は保存・反映されません。"
+                );
+                if app.confirm(&question)
+                    && let Err(error) = preference_dir().and_then(|dir| save_text_size(&dir, size))
+                {
+                    nwg::modal_error_message(
+                        app.parent,
+                        "文字サイズを保存できませんでした",
+                        &format!("{error:#}"),
+                    );
+                }
             }
             nwg::Event::OnListBoxSelect if handle == app.list.handle => {
                 if let Some(i) = app.list.selection() {
@@ -679,7 +727,7 @@ fn form_keeps_unsaved_values_across_server_selection() -> Result<()> {
     Window::builder()
         .flags(nwg::WindowFlags::WINDOW)
         .build(&mut window)?;
-    let mut app = Manager::build(&window)?;
+    let mut app = Manager::build(&window, 0)?;
     app.drafts = settings::read(include_str!("../bjd.toml"))?;
     app.select(0);
     app.form.port.set_text("8181");
@@ -751,4 +799,19 @@ fn larger_text_and_window_fit_common_desktops() {
         assert!((644.0 * scale).round() <= f64::from(height - 96));
     }
     assert!(layout_scale(1920, 1080) > layout_scale(1366, 768));
+}
+
+#[test]
+fn text_size_is_saved_independently() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let dir = temp.path().join("BlackJumboDog");
+    assert_eq!(load_text_size(&dir), 0);
+    for (index, name) in [(2, "小"), (1, "中"), (0, "大")] {
+        save_text_size(&dir, name)?;
+        assert_eq!(load_text_size(&dir), index);
+        assert_eq!(fs::read_dir(&dir)?.count(), 1);
+    }
+    fs::write(dir.join("text-size"), "invalid")?;
+    assert_eq!(load_text_size(&dir), 0);
+    Ok(())
 }
